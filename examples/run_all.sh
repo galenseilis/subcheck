@@ -20,10 +20,11 @@ run_maybe() {
 }
 
 echo "Building/running examples with: cargo run --quiet --"
-echo "(Some parsers require external tools: python3/PyYAML, pwsh, rustc, quarto)"
+echo "(Some parsers require external tools: python3/PyYAML/tomli, Rscript, pwsh, rustc, quarto)"
 
 run --text 'echo hello; if then fi; echo ok' -p bash --offsets
 run examples/inputs/mixed_bash.txt -p bash --offsets
+run examples/inputs/mixed_bash.txt -p bash --offsets --threads 2
 
 run examples/inputs/mixed_python.txt -p python --offsets
 run --text $'import os\n\nBROKEN(' -p python --offsets
@@ -34,8 +35,15 @@ run examples/inputs/mixed_json.txt -p json --offsets
 run --text $'# Hello\n\nThis is *markdown*.\n' -p markdown --offsets
 run examples/inputs/mixed_markdown.md -p markdown --offsets
 
-# YAML and Quarto depend on external tools.
+# YAML, TOML, R, and Quarto depend on external tools.
 run_maybe examples/inputs/mixed_yaml.txt -p yaml --offsets
+run_maybe examples/inputs/mixed_toml.toml -p toml --offsets
+if command -v Rscript >/dev/null 2>&1; then
+  run examples/inputs/mixed_r.R -p r --offsets
+else
+  echo
+  echo "== r (skipped: Rscript not installed) =="
+fi
 run_maybe examples/inputs/mixed_quarto.qmd -p quarto --offsets
 
 # PowerShell example (only if pwsh is installed)

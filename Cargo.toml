@@ -12,6 +12,7 @@ categories = ["command-line-utilities", "parsing"]
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+rayon = "1"
 
 [dev-dependencies]
 pretty_assertions = "1"

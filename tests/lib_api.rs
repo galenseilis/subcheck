@@ -1,6 +1,8 @@
 use subparse::{
-    CommandParser, FinderConfig, FnParser, MarkdownParser, Parser, find_maximal_substrings,
-    find_maximal_substrings_with_config, parse_command_spec,
+    CommandParser, FinderConfig, FnParser, MarkdownParser, Parser, default_thread_count,
+    find_maximal_substrings, find_maximal_substrings_parallel,
+    find_maximal_substrings_parallel_with_config, find_maximal_substrings_with_config,
+    parse_command_spec,
 };
 
 #[test]
@@ -78,6 +80,38 @@ fn command_parser_executes_stdin_command() {
 }
 
 #[test]
+fn command_parser_toml_constructor_smoke_when_available() {
+    let has_py = std::process::Command::new("sh")
+        .args(["-c", "command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' >/dev/null 2>&1 || python3 -c 'import tomli' >/dev/null 2>&1"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !has_py {
+        eprintln!("skipping TOML constructor smoke test (no Python TOML parser available)");
+        return;
+    }
+    let p = CommandParser::toml();
+    assert!(p.parse("title = \"demo\"\n"));
+    assert!(!p.parse("[broken\n"));
+}
+
+#[test]
+fn command_parser_r_constructor_smoke_when_available() {
+    let has_r = std::process::Command::new("sh")
+        .args(["-c", "command -v Rscript >/dev/null 2>&1"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !has_r {
+        eprintln!("skipping R constructor smoke test (Rscript not installed)");
+        return;
+    }
+    let p = CommandParser::r();
+    assert!(p.parse("x <- 1 + 2\n"));
+    assert!(!p.parse("x <- (\n"));
+}
+
+#[test]
 fn unicode_boundaries_are_respected() {
     // Parser accepts strings that are exactly one unicode scalar value 'é' or '🙂' or ascii letters.
     let p = FnParser::new("char", |s: &str| {
@@ -95,4 +129,36 @@ fn empty_input_returns_no_matches() {
     let p = FnParser::new("any", |_s: &str| true);
     let ms = find_maximal_substrings(&p, "");
     assert!(ms.is_empty());
+}
+
+#[test]
+fn parallel_api_matches_sequential() {
+    let p = FnParser::new("digits", |s: &str| {
+        !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+    });
+    let input = "a12b345c";
+    let seq = find_maximal_substrings(&p, input);
+    for threads in [1, 2, 0] {
+        let par = find_maximal_substrings_parallel(&p, input, threads);
+        assert_eq!(par, seq, "threads={threads}");
+    }
+}
+
+#[test]
+fn parallel_api_respects_config() {
+    let p = FnParser::new("digits", |s: &str| {
+        !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+    });
+    let cfg = FinderConfig {
+        min_len: 3,
+        ignore_whitespace_only: false,
+    };
+    let seq = find_maximal_substrings_with_config(&p, "a12b345c", &cfg);
+    let par = find_maximal_substrings_parallel_with_config(&p, "a12b345c", &cfg, 2);
+    assert_eq!(par, seq);
+}
+
+#[test]
+fn default_thread_count_is_at_least_one() {
+    assert!(default_thread_count() >= 1);
 }

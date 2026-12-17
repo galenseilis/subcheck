@@ -15,6 +15,7 @@ This is useful when you have mixed content and want to extract the largest chunk
 - Built-in parser presets for common formats/languages
 - CLI with text/file input and text/JSON output
 - Maximal-substring search over char boundaries
+- Parallel parse checks via Rayon (`--threads` / library parallel APIs)
 
 ## Install / build
 
@@ -50,6 +51,8 @@ subparse path/to/input.txt -p bash --offsets
 - `rust` – `rustc` compile check on a temp `.rs` file (compiled as a library crate)
 - `markdown` – permissive validator (non-empty UTF-8 text with no NUL bytes)
 - `yaml` – `python3` + `yaml.safe_load(...)` (requires PyYAML)
+- `toml` – `python3` + `tomllib`/`tomli` (requires Python 3.11+ or `tomli`)
+- `r` – `Rscript --vanilla -e "parse(text=...)"` (requires R)
 - `quarto` – `quarto render --to markdown` on a temp `.qmd` (best-effort parse/render check)
 - `json` – built-in JSON structural validator
 - `line` – simple demo parser (single line, no NUL/newline)
@@ -90,6 +93,7 @@ subparse --text '{"a":1} xx [2]' -p json -f json
 
 - `--min-len <N>`: ignore candidates shorter than `N` bytes
 - `--ignore-whitespace-only`: drop matches that are only whitespace
+- `--threads <N>` / `-j <N>`: number of worker threads used for parse checks (default: all available cores). `0` also means all cores.
 
 ## Library usage
 
@@ -137,11 +141,13 @@ let matches = find_maximal_substrings(&rust, "pub fn ok() {}\n\nfn broken(");
 - `FnParser` – parser from a closure/function
 - `MarkdownParser` – permissive Markdown validator
 - `CommandParser` – stdin-based external command parser
-  - constructors: `new`, `bash`, `sh`, `python`, `powershell`, `yaml`
+  - constructors: `new`, `bash`, `sh`, `python`, `powershell`, `yaml`, `toml`, `r`
   - helper: `parse_command_spec("...")`
 - `TempFileCommandParser` – file-based external command parser (`{file}` placeholder)
   - constructors: `new`, `rust`, `quarto`
 - `find_maximal_substrings` / `find_maximal_substrings_with_config`
+- Parallel APIs: `find_maximal_substrings_parallel` / `find_maximal_substrings_parallel_with_config` (require `Parser: Sync`)
+- `default_thread_count()` (all available cores, with safe fallback)
 - `FinderConfig { min_len, ignore_whitespace_only }`
 - `Match { range, text }` with byte offsets
 
@@ -155,7 +161,8 @@ This can produce overlapping matches when two valid regions cannot be merged int
 
 ## Performance
 
-The finder enumerates char-boundary substrings and may make up to `O(n^2)` parser calls. This is fine for small/medium inputs; for expensive parsers (compilers, external tools), keep inputs small or add caching in your `Parser` implementation.
+The finder enumerates char-boundary substrings and may make up to `O(n^2)` parser calls. Each candidate parse is independent, so the CLI and library parallel APIs distribute these checks across threads (default: all cores). This is especially helpful for expensive external parsers. For very large inputs, keep in mind the number of parser calls is still quadratic; consider caching in your `Parser` implementation.
+
 
 ## Examples
 
@@ -181,4 +188,4 @@ Includes unit tests, integration tests for the CLI, and Rustdoc examples.
 - `rust` mode validates candidates as a Rust *library crate* (`rustc --crate-type lib`), so bare expressions may not parse by themselves.
 - `markdown` mode is intentionally permissive because CommonMark accepts most text; use `--cmd` with a stricter Markdown tool if needed.
 - `quarto` mode uses `quarto render` as a best-effort check and may be slower/heavier than pure syntax parsing.
-- External parser availability depends on installed tools (`python3`, `pwsh`, `rustc`, `quarto`, PyYAML, etc.).
+- External parser availability depends on installed tools (`python3`, `pwsh`, `rustc`, `quarto`, `Rscript`, PyYAML/tomli, etc.).

@@ -9,6 +9,8 @@ Runnable examples for the `subparse` CLI and library.
   - `bash` / `sh` (usually installed)
   - `python3` (for `-p python` and a custom `--cmd` demo)
   - `PyYAML` (`python3 -m pip install pyyaml`) for `-p yaml`
+  - `tomli` (only needed on Python < 3.11) for `-p toml`
+  - `Rscript` (R) for `-p r`
   - `rustc` for `-p rust`
   - `quarto` for `-p quarto`
   - `pwsh` (PowerShell 7+) for `-p powershell`
@@ -46,6 +48,12 @@ cargo run -- examples/inputs/mixed_markdown.md -p markdown --offsets
 # YAML (requires python3 + PyYAML)
 cargo run -- examples/inputs/mixed_yaml.txt -p yaml --offsets
 
+# TOML (requires python3 + tomllib/tomli)
+cargo run -- examples/inputs/mixed_toml.toml -p toml --offsets
+
+# R (requires Rscript)
+cargo run -- examples/inputs/mixed_r.R -p r --offsets
+
 # Quarto (requires quarto; best-effort render check)
 cargo run -- examples/inputs/mixed_quarto.qmd -p quarto --offsets
 
@@ -54,6 +62,9 @@ cargo run -- --text $'Write-Output "hi"\nif ($true) { Write-Output "ok" }' -p po
 
 # Custom parser via --cmd (candidate is passed on stdin; exit 0 = parses)
 cargo run -- --text $'a12b345c' --cmd "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s.isdigit() and s!=\"\" else 1)'" --offsets
+
+# Control parallel parse checks (default uses all cores)
+cargo run -- examples/inputs/mixed_bash.txt -p bash --offsets --threads 2
 ```
 
 ## 3) Run library examples (Rust)
@@ -66,7 +77,7 @@ cargo run --example config
 
 - `custom_parser`: uses a closure (`FnParser`) to accept digit-only substrings.
 - `command_parser`: uses `CommandParser::python()` to find maximal Python-parseable fragments.
-- `config`: shows `FinderConfig` options (`min_len`, `ignore_whitespace_only`).
+- `config`: shows `FinderConfig` options (`min_len`, `ignore_whitespace_only`) and the parallel API.
 
 ## Sample inputs
 

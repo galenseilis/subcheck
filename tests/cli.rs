@@ -112,6 +112,86 @@ fn cli_bash_parser_smoke() {
 }
 
 #[test]
+fn cli_threads_arg_works() {
+    let out = bin()
+        .args([
+            "--text",
+            "a12b345c",
+            "--cmd",
+            "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s.isdigit() and s!=\"\" else 1)'",
+            "--offsets",
+            "--threads",
+            "1",
+        ])
+        .output()
+        .expect("run binary");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout, "1:3:12\n4:7:345\n");
+}
+
+#[test]
+fn cli_toml_parser_smoke_when_available() {
+    let has_py = std::process::Command::new("sh")
+        .args(["-c", "command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' >/dev/null 2>&1 || python3 -c 'import tomli' >/dev/null 2>&1"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !has_py {
+        eprintln!("skipping TOML CLI smoke test (no Python TOML parser available)");
+        return;
+    }
+
+    let out = bin()
+        .args([
+            "--text",
+            "title = \"ok\"\n[broken\n",
+            "-p",
+            "toml",
+            "--offsets",
+        ])
+        .output()
+        .expect("run binary");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("title = \"ok\""));
+}
+
+#[test]
+fn cli_r_parser_smoke_when_available() {
+    // R may not be installed in all environments; skip gracefully if missing.
+    let has_r = std::process::Command::new("sh")
+        .args(["-c", "command -v Rscript >/dev/null 2>&1"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !has_r {
+        eprintln!("skipping R parser smoke test (Rscript not installed)");
+        return;
+    }
+
+    let out = bin()
+        .args(["--text", "x <- 1 + 2\ny <- (\n", "-p", "r", "--offsets"])
+        .output()
+        .expect("run binary");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("x <- 1 + 2"));
+}
+
+#[test]
 fn cli_min_len_filter() {
     let out = bin()
         .args([

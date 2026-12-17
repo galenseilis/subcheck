@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use clap::{Parser as ClapParser, ValueEnum};
 use std::path::PathBuf;
 use subparse::{
-    CommandParser, FinderConfig, FnParser, Parser, TempFileCommandParser,
-    find_maximal_substrings_with_config, parse_command_spec, read_input,
+    CommandParser, FinderConfig, FnParser, Parser, TempFileCommandParser, default_thread_count,
+    find_maximal_substrings_parallel_with_config, parse_command_spec, read_input,
 };
 
 #[derive(ClapParser, Debug)]
@@ -42,6 +42,10 @@ struct Cli {
     /// Print byte offsets as "start:end:text" (text format only).
     #[arg(long)]
     offsets: bool,
+
+    /// Number of worker threads for parse checks. Default: all available cores.
+    #[arg(long, short = 'j', value_name = "N")]
+    threads: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -60,6 +64,10 @@ enum BuiltinParser {
     Markdown,
     /// YAML syntax check via `python3` + PyYAML (`yaml.safe_load`). Requires PyYAML.
     Yaml,
+    /// TOML syntax check via Python (`tomllib` on 3.11+, fallback to `tomli`).
+    Toml,
+    /// R syntax check via `Rscript` (`parse(text=...)`). Requires R.
+    R,
     /// Quarto document check via `quarto render --to markdown` on a temp .qmd file. Requires Quarto.
     Quarto,
     /// JSON (RFC 8259-style) structural validation
@@ -86,7 +94,7 @@ fn main() -> Result<()> {
             .with_context(|| format!("reading input {}", input_path.display()))?
     };
 
-    let parser: Box<dyn Parser> = if let Some(cmd) = &cli.cmd {
+    let parser: Box<dyn Parser + Sync> = if let Some(cmd) = &cli.cmd {
         Box::new(parse_command_spec(cmd).context("parsing --cmd")?)
     } else {
         match cli.parser {
@@ -101,6 +109,8 @@ fn main() -> Result<()> {
                 !s.is_empty() && !s.contains('\0')
             })),
             BuiltinParser::Yaml => Box::new(CommandParser::yaml()),
+            BuiltinParser::Toml => Box::new(CommandParser::toml()),
+            BuiltinParser::R => Box::new(CommandParser::r()),
             BuiltinParser::Quarto => Box::new(TempFileCommandParser::quarto()),
             BuiltinParser::Json => Box::new(FnParser::new("json", |s: &str| json_valid(s))),
             BuiltinParser::Line => Box::new(FnParser::new("line", |s: &str| {
@@ -114,7 +124,9 @@ fn main() -> Result<()> {
         ignore_whitespace_only: cli.ignore_whitespace_only,
     };
 
-    let matches = find_maximal_substrings_with_config(parser.as_ref(), &input, &config);
+    let threads = cli.threads.unwrap_or_else(default_thread_count);
+    let matches =
+        find_maximal_substrings_parallel_with_config(parser.as_ref(), &input, &config, threads);
 
     match cli.format {
         OutputFormat::Text => {

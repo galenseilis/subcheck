@@ -1,4 +1,4 @@
-use subparse::{FinderConfig, FnParser, find_maximal_substrings_with_config};
+use subparse::{FinderConfig, FnParser, find_maximal_substrings_parallel_with_config};
 
 fn main() {
     // Accept alphabetic words (including spaces) so the whole phrase is parseable,
@@ -13,7 +13,8 @@ fn main() {
         ignore_whitespace_only: true,
     };
 
-    for m in find_maximal_substrings_with_config(&parser, input, &config) {
+    // Use 2 worker threads; pass 0 to use all available cores.
+    for m in find_maximal_substrings_parallel_with_config(&parser, input, &config, 2) {
         println!("{:?} @ {}..{}", m.text, m.start(), m.end());
     }
 }

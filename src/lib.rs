@@ -45,6 +45,7 @@
 //! out to a compiler), keep inputs small or use a parser that caches results.
 
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
 use std::fmt;
 use std::ops::Range;
 use std::path::Path;
@@ -254,6 +255,34 @@ impl CommandParser {
         )
     }
 
+    /// TOML syntax check via Python.
+    ///
+    /// Uses `tomllib` (Python 3.11+) when available, falling back to `tomli`.
+    /// Requires `python3` and either stdlib `tomllib` or the `tomli` package.
+    pub fn toml() -> Self {
+        Self::new(
+            "python3",
+            vec![
+                "-c".into(),
+                "import sys\ntry:\n import tomllib as toml\nexcept Exception:\n import tomli as toml\ntoml.loads(sys.stdin.read())".into(),
+            ],
+        )
+    }
+
+    /// R syntax check via `Rscript`.
+    ///
+    /// Uses `parse(text=...)` on stdin content. Requires `Rscript` on `PATH`.
+    pub fn r() -> Self {
+        Self::new(
+            "Rscript",
+            vec![
+                "--vanilla".into(),
+                "-e".into(),
+                "parse(text=paste(readLines(file('stdin'), warn=FALSE), collapse='\\n'))".into(),
+            ],
+        )
+    }
+
     /// The program name passed to [`Command::new`].
     pub fn program(&self) -> &str {
         &self.program
@@ -449,6 +478,9 @@ impl Default for FinderConfig {
 
 /// Find maximal-length substrings of `input` that are accepted by `parser`.
 ///
+/// This is the single-threaded convenience API. For parallel parsing, use
+/// [`find_maximal_substrings_parallel`] or [`find_maximal_substrings_parallel_with_config`].
+///
 /// "Maximal" means the match is not properly contained within any other substring
 /// that also parses. This returns all such maximal parseable substrings, sorted by
 /// start position.
@@ -466,6 +498,66 @@ pub fn find_maximal_substrings_with_config<P: Parser + ?Sized>(
     input: &str,
     config: &FinderConfig,
 ) -> Vec<Match> {
+    find_maximal_substrings_parallel_fallback(parser, input, config)
+}
+
+/// Maximum number of worker threads to use when the CLI/library asks for "all cores".
+///
+/// Uses `available_parallelism()` and falls back to 1 if the platform cannot report it.
+pub fn default_thread_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// Parallel version of [`find_maximal_substrings`].
+///
+/// `threads` controls how many Rayon worker threads are used for the parse checks.
+/// A value of `0` means "use all available cores" (see [`default_thread_count`]).
+///
+/// The `Parser` must be `Sync` because the same parser object is shared across
+/// workers. Each candidate substring parse is independent, so this scales well for
+/// expensive external parsers.
+pub fn find_maximal_substrings_parallel<P>(parser: &P, input: &str, threads: usize) -> Vec<Match>
+where
+    P: Parser + Sync + ?Sized,
+{
+    find_maximal_substrings_parallel_with_config(parser, input, &FinderConfig::default(), threads)
+}
+
+/// Parallel version of [`find_maximal_substrings_with_config`].
+///
+/// `threads` controls how many Rayon worker threads are used for the parse checks.
+/// `0` means all available cores.
+pub fn find_maximal_substrings_parallel_with_config<P>(
+    parser: &P,
+    input: &str,
+    config: &FinderConfig,
+    threads: usize,
+) -> Vec<Match>
+where
+    P: Parser + Sync + ?Sized,
+{
+    let threads = if threads == 0 {
+        default_thread_count()
+    } else {
+        threads.max(1)
+    };
+
+    let pool = match rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
+        Ok(p) => p,
+        Err(_) => return find_maximal_substrings_parallel_fallback(parser, input, config),
+    };
+
+    pool.install(|| find_maximal_substrings_rayon(parser, input, config))
+}
+
+fn find_maximal_substrings_parallel_fallback<P: Parser + ?Sized>(
+    parser: &P,
+    input: &str,
+    config: &FinderConfig,
+) -> Vec<Match> {
     let boundaries: Vec<usize> = input
         .char_indices()
         .map(|(i, _)| i)
@@ -475,13 +567,10 @@ pub fn find_maximal_substrings_with_config<P: Parser + ?Sized>(
     if n < 2 {
         return Vec::new();
     }
-
-    // Collect all parseable ranges (by char-boundary indices).
-    // O(n^2) parser calls; acceptable for typical CLI input sizes.
-    let mut parseable: Vec<(usize, usize)> = Vec::new();
+    let mut parseable = Vec::new();
     for s_idx in 0..(n - 1) {
-        let start = boundaries[s_idx];
         for e_idx in (s_idx + 1)..n {
+            let start = boundaries[s_idx];
             let end = boundaries[e_idx];
             let slice = &input[start..end];
             if slice.len() < config.min_len {
@@ -495,7 +584,56 @@ pub fn find_maximal_substrings_with_config<P: Parser + ?Sized>(
             }
         }
     }
+    maximal_from_parseable(input, &boundaries, parseable)
+}
 
+fn find_maximal_substrings_rayon<P>(parser: &P, input: &str, config: &FinderConfig) -> Vec<Match>
+where
+    P: Parser + Sync + ?Sized,
+{
+    let boundaries: Vec<usize> = input
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(input.len()))
+        .collect();
+    let n = boundaries.len();
+    if n < 2 {
+        return Vec::new();
+    }
+
+    // Each start index can be checked independently of every other start index.
+    let parseable: Vec<(usize, usize)> = (0..(n - 1))
+        .into_par_iter()
+        .flat_map_iter(|s_idx| {
+            let start = boundaries[s_idx];
+            ((s_idx + 1)..n)
+                .filter_map(|e_idx| {
+                    let end = boundaries[e_idx];
+                    let slice = &input[start..end];
+                    if slice.len() < config.min_len {
+                        return None;
+                    }
+                    if config.ignore_whitespace_only && slice.trim().is_empty() {
+                        return None;
+                    }
+                    if parser.parse(slice) {
+                        Some((s_idx, e_idx))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    maximal_from_parseable(input, &boundaries, parseable)
+}
+
+fn maximal_from_parseable(
+    input: &str,
+    boundaries: &[usize],
+    parseable: Vec<(usize, usize)>,
+) -> Vec<Match> {
     // Keep only ranges not properly contained in any other parseable range.
     let mut maximal: Vec<(usize, usize)> = Vec::new();
     for &(s, e) in &parseable {
