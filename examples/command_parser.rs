@@ -1,18 +1,13 @@
 use subparse::{CommandParser, Parser, find_maximal_substrings};
 
 fn main() {
-    // This example uses Python's AST parser via an external command.
-    // Requires `python3` on PATH.
-    let parser = CommandParser::python();
+    // This example demonstrates an external/subprocess parser.
+    // It uses `bash -n` and requires `bash` on PATH.
+    let parser = CommandParser::bash();
 
-    let input = r#"
-def good():
-    return 1
-
-def broken(
-    return 2
-
-x = 10
+    let input = r#"echo "start"
+if then fi
+echo "end"
 "#;
 
     let matches = find_maximal_substrings(&parser, input);

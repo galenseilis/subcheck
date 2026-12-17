@@ -13,6 +13,7 @@ categories = ["command-line-utilities", "parsing"]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 rayon = "1"
+rustpython-parser = "0.4.0"
 
 [dev-dependencies]
 pretty_assertions = "1"

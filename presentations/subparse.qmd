@@ -1,0 +1,299 @@
+---
+title: "subparse"
+subtitle: "Maximal parseable substrings, from Rust"
+author: "subparse contributors"
+date: "2026-12-17"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    transition: slide
+    width: 1280
+    height: 720
+    code-line-numbers: true
+    footer: "subparse · Quarto + React.js"
+    include-in-header: react-setup.html
+---
+
+## `subparse`
+
+Find **all maximal-length substrings** that successfully parse according to a parser.
+
+```{=html}
+<div id="title-badges" class="subparse-react"></div>
+<script type="text/babel">
+function TitleBadges() {
+  const badges = ["Rust library + CLI", "Parser objects", "Parallel", "Bash · Python · R · TOML · Quarto"];
+  return (
+    <div className="subparse-badges">
+      {badges.map((b) => <span className="subparse-badge" key={b}>{b}</span>)}
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById("title-badges")).render(<TitleBadges />);
+</script>
+```
+
+## The problem
+
+You have mixed content and want the largest chunks that are syntactically valid.
+
+```text
+echo "start"
+if then fi
+echo "end"
+```
+
+`bash -n` rejects the whole file — but useful fragments still parse:
+
+- `echo "start"` is valid shell
+- `echo "end"` is valid shell
+- the invalid `if then fi` region breaks the full document
+
+`subparse` finds those fragments automatically.
+
+## Mental model
+
+```{mermaid}
+flowchart LR
+  A[Input string or file] --> F[find_maximal_substrings]
+  P[Parser object] --> F
+  F --> M[Vec of Match]
+  M --> R[byte range + text]
+```
+
+The parser object decides what "parseable" means. It can be:
+
+- a Rust closure,
+- a crate-backed parser, or
+- an external command.
+
+## "Maximal" means not contained
+
+A match is returned when:
+
+1. the parser accepts it, and
+2. no larger accepted substring contains it.
+
+```{=html}
+<div id="maximality-demo" class="subparse-react"></div>
+<script type="text/babel">
+const { useState } = React;
+
+function MaximalityDemo() {
+  const [highlight, setHighlight] = useState(true);
+  const parts = [
+    { t: "foo ", valid: false },
+    { t: "(())", valid: true },
+    { t: "bar", valid: false },
+    { t: "()", valid: true },
+    { t: "baz", valid: false },
+  ];
+  return (
+    <div className="max-demo">
+      <div className="max-controls">
+        <button
+          className={"max-toggle" + (highlight ? " active" : "")}
+          onClick={() => setHighlight(!highlight)}
+        >
+          {highlight ? "Showing maximal matches" : "Show maximal matches"}
+        </button>
+        <span>Parser: balanced parentheses only</span>
+      </div>
+      <div className="max-output">
+        {parts.map((p, i) => (
+          <span key={i} className={highlight && p.valid ? "valid" : ""}>{p.t}</span>
+        ))}
+      </div>
+      <p>Result: <code>(())</code> and <code>()</code> — the inner <code>()</code> is not returned separately.</p>
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById("maximality-demo")).render(<MaximalityDemo />);
+</script>
+```
+
+## Library API
+
+The core abstraction is tiny:
+
+```rust
+pub trait Parser {
+    fn parse(&self, input: &str) -> bool;
+    fn name(&self) -> &str { "parser" }
+}
+
+pub fn find_maximal_substrings<P: Parser + ?Sized>(
+    parser: &P,
+    input: &str,
+) -> Vec<Match>;
+```
+
+A `Match` contains the text and its byte range in the original input.
+
+## A custom parser in Rust
+
+```rust
+use subparse::{find_maximal_substrings, FnParser};
+
+let digits = FnParser::new("digits", |s: &str| {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+});
+
+let matches = find_maximal_substrings(&digits, "a12b345c");
+
+assert_eq!(
+    matches.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+    vec!["12", "345"]
+);
+```
+
+## Parser explorer
+
+```{=html}
+<div id="parser-explorer" class="subparse-react"></div>
+<script type="text/babel">
+const { useState } = React;
+
+const PARSERS = [
+  { name: "bash", kind: "external", detail: "bash -n /dev/stdin", note: "Shell syntax check." },
+  { name: "python", kind: "Rust crate", detail: "rustpython-parser", note: "In-process; no python3 required." },
+  { name: "powershell", kind: "external", detail: "pwsh + PSParser::Tokenize", note: "Requires PowerShell 7+." },
+  { name: "rust", kind: "temp file", detail: "rustc --crate-type lib", note: "Checks a snippet as a library crate." },
+  { name: "markdown", kind: "built-in", detail: "non-empty, no NUL bytes", note: "Permissive by design." },
+  { name: "yaml", kind: "external", detail: "python3 + yaml.safe_load", note: "Requires PyYAML." },
+  { name: "toml", kind: "external", detail: "python3 + tomllib/tomli", note: "Requires Python 3.11+ or tomli." },
+  { name: "r", kind: "external", detail: "Rscript parse(text=...)", note: "Requires R." },
+  { name: "quarto", kind: "temp file", detail: "quarto render --to markdown", note: "Best-effort render check." },
+  { name: "json", kind: "built-in", detail: "structural validator", note: "No dependencies." },
+];
+
+function ParserExplorer() {
+  const [index, setIndex] = useState(1);
+  const p = PARSERS[index];
+  return (
+    <div className="parser-explorer">
+      <div className="parser-buttons">
+        {PARSERS.map((item, i) => (
+          <button
+            key={item.name}
+            className={"parser-button" + (i === index ? " active" : "")}
+            onClick={() => setIndex(i)}
+          >
+            {item.name}
+          </button>
+        ))}
+      </div>
+      <div className="parser-detail">
+        <h3>{p.name}</h3>
+        <p><strong>Backend:</strong> {p.kind}</p>
+        <p><strong>Command / crate:</strong> <code>{p.detail}</code></p>
+        <p>{p.note}</p>
+      </div>
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById("parser-explorer")).render(<ParserExplorer />);
+</script>
+```
+
+## CLI
+
+Scan text, a file, or stdin:
+
+```bash
+subparse --text 'echo hello; if then fi; echo ok' -p bash --offsets
+subparse examples/inputs/mixed_python.txt -p python --offsets
+cat input.txt | subparse - -p json
+```
+
+Custom parser via `--cmd` (candidate is passed on stdin; exit 0 means parses):
+
+```bash
+subparse --text 'a12b345c' \
+  --cmd "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s.isdigit() and s!=\"\" else 1)'" \
+  --offsets
+```
+
+## Output and filtering
+
+```bash
+# Text: one match per line
+subparse --text '{"a":1} xx [2]' -p json
+
+# Byte offsets: start:end:escaped-text
+subparse --text '{"a":1} xx [2]' -p json --offsets
+
+# JSON
+subparse --text '{"a":1} xx [2]' -p json -f json
+
+# Filtering
+subparse --text 'a12b345c' --cmd "..." --min-len 3 --ignore-whitespace-only
+```
+
+## Parallelism
+
+Parse checks for different substrings are independent — embarrassingly parallel.
+
+```rust
+find_maximal_substrings_parallel(&parser, input, 0); // 0 = all cores
+```
+
+- CLI: `--threads N` / `-j N`
+- default: all available cores
+- library APIs require `Parser: Sync`
+- implemented with Rayon worker pools
+
+## Python is now Rust-backed
+
+The built-in `-p python` parser uses `rustpython-parser`.
+
+- no `python3` process per candidate
+- works when Python is not installed
+- parses in module/exec mode
+- compatible with the parallel finder
+
+If you need a specific installed Python interpreter:
+
+```rust
+let p = CommandParser::python_external();
+```
+
+or use `--cmd "python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'"`.
+
+## Examples and tests
+
+```bash
+./examples/run_all.sh
+
+cargo run --example custom_parser
+cargo run --example python_parser
+cargo run --example command_parser
+cargo run --example config
+
+cargo test
+```
+
+Examples include mixed valid/invalid inputs for:
+
+- Bash, Python, Rust, JSON, Markdown
+- YAML, TOML, R, Quarto
+
+## Build this deck
+
+From the repository root:
+
+```bash
+quarto preview presentations/subparse.qmd
+quarto render presentations/subparse.qmd
+```
+
+The React components are loaded from CDNs via `react-setup.html`, so the rendered HTML needs network access to display them.
+
+## Takeaways
+
+- A parser object defines validity; `subparse` handles maximal substring discovery.
+- Works from Rust or the CLI, with text/file/stdin input.
+- Built-in support for many formats plus arbitrary external commands.
+- Parallel by default; Python checks are now in-process Rust.
+- See `README.md`, `examples/`, and `tests/` for details.

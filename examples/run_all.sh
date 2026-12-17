@@ -20,12 +20,14 @@ run_maybe() {
 }
 
 echo "Building/running examples with: cargo run --quiet --"
-echo "(Some parsers require external tools: python3/PyYAML/tomli, Rscript, pwsh, rustc, quarto)"
+echo "(Some parsers require external tools: python3/PyYAML/tomli for YAML/TOML/custom cmd, Rscript, pwsh, rustc, quarto)"
+echo "(The built-in Python parser is in-process Rust and does not require Python.)"
 
 run --text 'echo hello; if then fi; echo ok' -p bash --offsets
 run examples/inputs/mixed_bash.txt -p bash --offsets
 run examples/inputs/mixed_bash.txt -p bash --offsets --threads 2
 
+# Python built-in parser now uses rustpython-parser in-process (no python3 process).
 run examples/inputs/mixed_python.txt -p python --offsets
 run --text $'import os\n\nBROKEN(' -p python --offsets
 

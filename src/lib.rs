@@ -2,7 +2,7 @@
 //!
 //! The crate provides:
 //! - a small [`Parser`] trait for plugging in any syntax/validation logic,
-//! - built-in parser adapters ([`FnParser`], [`CommandParser`], [`TempFileCommandParser`], [`MarkdownParser`]),
+//! - built-in parser adapters ([`FnParser`], [`PythonParser`], [`CommandParser`], [`TempFileCommandParser`], [`MarkdownParser`]),
 //! - a finder that returns maximal parseable substrings ([`find_maximal_substrings`]).
 //!
 //! ## What "maximal" means
@@ -46,6 +46,7 @@
 
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
+use rustpython_parser::{Mode, parse};
 use std::fmt;
 use std::ops::Range;
 use std::path::Path;
@@ -121,6 +122,35 @@ where
     func: F,
 }
 
+/// A Python syntax parser implemented in pure Rust via `rustpython-parser`.
+///
+/// This is the preferred Python parser: it parses in-process, is `Sync`, and does
+/// not spawn `python3` for every candidate substring. Source is parsed as a Python
+/// module, matching `ast.parse(...)` in `exec` mode. If you need validation from a
+/// specific installed Python interpreter, use [`CommandParser::python_external`] instead.
+///
+/// # Example
+///
+/// ```rust
+/// use subparse::{Parser, PythonParser};
+///
+/// let p = PythonParser;
+/// assert!(p.parse("x = 1\n"));
+/// assert!(!p.parse("def broken("));
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PythonParser;
+
+impl Parser for PythonParser {
+    fn parse(&self, input: &str) -> bool {
+        parse(input, Mode::Module, "<subparse>").is_ok()
+    }
+
+    fn name(&self) -> &str {
+        "python"
+    }
+}
+
 /// A permissive Markdown "parser".
 ///
 /// CommonMark treats almost any UTF-8 text as a valid document, so this accepts
@@ -176,9 +206,9 @@ where
 /// ```no_run
 /// use subparse::{CommandParser, Parser};
 ///
-/// let p = CommandParser::python();
-/// assert!(p.parse("x = 1\n"));
-/// assert!(!p.parse("def broken("));
+/// let p = CommandParser::bash();
+/// assert!(p.parse("echo hi\n"));
+/// assert!(!p.parse("if then fi\n"));
 /// ```
 #[derive(Debug, Clone)]
 pub struct CommandParser {
@@ -213,10 +243,11 @@ impl CommandParser {
         Self::new("sh", vec!["-n".into(), "/dev/stdin".into()])
     }
 
-    /// Python syntax check via `python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'`.
+    /// Python syntax check by spawning `python3` and calling `ast.parse`.
     ///
-    /// Requires `python3` on `PATH`.
-    pub fn python() -> Self {
+    /// This is an external/subprocess parser and is much slower than the built-in
+    /// [`PythonParser`]. Requires `python3` on `PATH`.
+    pub fn python_external() -> Self {
         Self::new(
             "python3",
             vec![
@@ -224,6 +255,14 @@ impl CommandParser {
                 "import ast,sys; ast.parse(sys.stdin.read())".into(),
             ],
         )
+    }
+
+    /// Backwards-compatible alias for [`CommandParser::python_external`].
+    ///
+    /// Prefer [`PythonParser`] for Python parsing; it is in-process and much faster.
+    #[deprecated(note = "use PythonParser (fast, in-process) or CommandParser::python_external()")]
+    pub fn python() -> Self {
+        Self::python_external()
     }
 
     /// PowerShell syntax check using `pwsh` and `PSParser::Tokenize`.

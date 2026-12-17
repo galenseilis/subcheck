@@ -1,6 +1,6 @@
 use subparse::{
-    CommandParser, FinderConfig, FnParser, MarkdownParser, Parser, default_thread_count,
-    find_maximal_substrings, find_maximal_substrings_parallel,
+    CommandParser, FinderConfig, FnParser, MarkdownParser, Parser, PythonParser,
+    default_thread_count, find_maximal_substrings, find_maximal_substrings_parallel,
     find_maximal_substrings_parallel_with_config, find_maximal_substrings_with_config,
     parse_command_spec,
 };
@@ -53,6 +53,34 @@ fn markdown_parser_is_permissive() {
     assert!(p.parse("# hi"));
     assert!(!p.parse(""));
     assert!(!p.parse("a\0b"));
+}
+
+#[test]
+fn python_parser_uses_rust_parser() {
+    let p = PythonParser;
+    assert_eq!(p.name(), "python");
+    assert!(p.parse("x = 1\n"));
+    assert!(p.parse("def ok():\n    return 1\n"));
+    assert!(p.parse("# comment only\n"));
+    assert!(!p.parse("def broken(\n"));
+    assert!(!p.parse("if True\n    pass\n"));
+}
+
+#[test]
+fn python_parser_finder_returns_whole_valid_program() {
+    let input = "x = 1\nprint(x)\n";
+    let ms = find_maximal_substrings(&PythonParser, input);
+    assert_eq!(ms.len(), 1);
+    assert_eq!(ms[0].text, input);
+    assert_eq!(ms[0].range, 0..input.len());
+}
+
+#[test]
+fn python_parser_parallel_matches_sequential() {
+    let input = "x = 1\nprint(x)\n";
+    let seq = find_maximal_substrings(&PythonParser, input);
+    let par = find_maximal_substrings_parallel(&PythonParser, input, 2);
+    assert_eq!(par, seq);
 }
 
 #[test]

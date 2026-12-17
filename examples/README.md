@@ -7,7 +7,7 @@ Runnable examples for the `subparse` CLI and library.
 - Rust toolchain (`cargo`)
 - Optional external tools for specific built-in parsers:
   - `bash` / `sh` (usually installed)
-  - `python3` (for `-p python` and a custom `--cmd` demo)
+  - `python3` (for a custom `--cmd` demo, YAML, and TOML; not needed for `-p python`)
   - `PyYAML` (`python3 -m pip install pyyaml`) for `-p yaml`
   - `tomli` (only needed on Python < 3.11) for `-p toml`
   - `Rscript` (R) for `-p r`
@@ -32,7 +32,7 @@ This runs `cargo run --quiet -- ...` against sample inputs in `examples/inputs/`
 cargo run -- --text 'echo hello; if then fi; echo ok' -p bash --offsets
 cargo run -- examples/inputs/mixed_bash.txt -p bash --offsets
 
-# Python
+# Python (in-process Rust parser; no Python installation required)
 cargo run -- examples/inputs/mixed_python.txt -p python --offsets
 
 # Rust (compiled as a library crate via rustc)
@@ -71,12 +71,14 @@ cargo run -- examples/inputs/mixed_bash.txt -p bash --offsets --threads 2
 
 ```bash
 cargo run --example custom_parser
+cargo run --example python_parser
 cargo run --example command_parser
 cargo run --example config
 ```
 
 - `custom_parser`: uses a closure (`FnParser`) to accept digit-only substrings.
-- `command_parser`: uses `CommandParser::python()` to find maximal Python-parseable fragments.
+- `python_parser`: uses `PythonParser` (powered by `rustpython-parser`) to find maximal Python-parseable fragments in-process.
+- `command_parser`: uses an external command parser (`CommandParser::bash()`) to show subprocess-based parsing.
 - `config`: shows `FinderConfig` options (`min_len`, `ignore_whitespace_only`) and the parallel API.
 
 ## Sample inputs

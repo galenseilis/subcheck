@@ -2,8 +2,9 @@ use anyhow::{Context, Result};
 use clap::{Parser as ClapParser, ValueEnum};
 use std::path::PathBuf;
 use subparse::{
-    CommandParser, FinderConfig, FnParser, Parser, TempFileCommandParser, default_thread_count,
-    find_maximal_substrings_parallel_with_config, parse_command_spec, read_input,
+    CommandParser, FinderConfig, FnParser, Parser, PythonParser, TempFileCommandParser,
+    default_thread_count, find_maximal_substrings_parallel_with_config, parse_command_spec,
+    read_input,
 };
 
 #[derive(ClapParser, Debug)]
@@ -23,7 +24,7 @@ struct Cli {
     parser: BuiltinParser,
 
     /// External parser command. The candidate substring is sent to stdin; exit 0 = parse success.
-    /// Example: --cmd "bash -n /dev/stdin" or --cmd "python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'"
+    /// Example: --cmd "bash -n /dev/stdin" or --cmd "python3 -c 'import json,sys; json.load(sys.stdin)'"
     #[arg(long)]
     cmd: Option<String>,
 
@@ -54,7 +55,7 @@ enum BuiltinParser {
     Bash,
     /// Sh syntax check via `sh -n /dev/stdin`
     Sh,
-    /// Python syntax check via `python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'`
+    /// Python syntax check via `rustpython-parser` (in-process Rust; no Python required)
     Python,
     /// PowerShell syntax check via `pwsh` (PowerShell 7+). Uses PSParser::Tokenize.
     Powershell,
@@ -100,7 +101,7 @@ fn main() -> Result<()> {
         match cli.parser {
             BuiltinParser::Bash => Box::new(CommandParser::bash()),
             BuiltinParser::Sh => Box::new(CommandParser::sh()),
-            BuiltinParser::Python => Box::new(CommandParser::python()),
+            BuiltinParser::Python => Box::new(PythonParser),
             BuiltinParser::Powershell => Box::new(CommandParser::powershell()),
             BuiltinParser::Rust => Box::new(TempFileCommandParser::rust()),
             BuiltinParser::Markdown => Box::new(FnParser::new("markdown", |s: &str| {

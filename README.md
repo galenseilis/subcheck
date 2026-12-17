@@ -11,6 +11,7 @@ This is useful when you have mixed content and want to extract the largest chunk
 ## Features
 
 - Library API for custom parsers (`Parser` trait, `FnParser`)
+- Fast in-process Python syntax checks via `rustpython-parser` (no `python3` process)
 - External command parsers (stdin-based or temp-file based)
 - Built-in parser presets for common formats/languages
 - CLI with text/file input and text/JSON output
@@ -46,12 +47,13 @@ subparse path/to/input.txt -p bash --offsets
 
 - `bash` – `bash -n /dev/stdin` (default)
 - `sh` – `sh -n /dev/stdin`
-- `python` – `python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'`
+- `python` – in-process Rust parser via `rustpython-parser` (no Python installation required)
 - `powershell` – `pwsh` + `[System.Management.Automation.PSParser]::Tokenize(...)` (PowerShell 7+)
 - `rust` – `rustc` compile check on a temp `.rs` file (compiled as a library crate)
 - `markdown` – permissive validator (non-empty UTF-8 text with no NUL bytes)
 - `yaml` – `python3` + `yaml.safe_load(...)` (requires PyYAML)
 - `toml` – `python3` + `tomllib`/`tomli` (requires Python 3.11+ or `tomli`)
+  - Example: `subparse examples/inputs/mixed_toml.toml -p toml --offsets`
 - `r` – `Rscript --vanilla -e "parse(text=...)"` (requires R)
 - `quarto` – `quarto render --to markdown` on a temp `.qmd` (best-effort parse/render check)
 - `json` – built-in JSON structural validator
@@ -94,6 +96,7 @@ subparse --text '{"a":1} xx [2]' -p json -f json
 - `--min-len <N>`: ignore candidates shorter than `N` bytes
 - `--ignore-whitespace-only`: drop matches that are only whitespace
 - `--threads <N>` / `-j <N>`: number of worker threads used for parse checks (default: all available cores). `0` also means all cores.
+  - Example: `subparse examples/inputs/mixed_bash.txt -p bash --offsets --threads 2`
 
 ## Library usage
 
@@ -111,13 +114,29 @@ assert_eq!(
 );
 ```
 
+### Python parser (pure Rust)
+
+```rust
+use subparse::{PythonParser, find_maximal_substrings};
+
+let parser = PythonParser;
+let matches = find_maximal_substrings(&parser, "x = 1\n\ndef broken(\n");
+for m in matches {
+    println!("{}..{} => {:?}", m.start(), m.end(), m.text);
+}
+```
+
+`PythonParser` parses source in `exec`/module mode using `rustpython-parser`. It is `Sync`, works with the parallel finder, and does not shell out to Python.
+
+If you specifically want to validate with an installed Python interpreter, use `CommandParser::python_external()` or `--cmd "python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'"`.
+
 ### External command parser
 
 ```rust,no_run
 use subparse::{find_maximal_substrings, CommandParser};
 
-let parser = CommandParser::python(); // stdin -> python ast.parse
-let matches = find_maximal_substrings(&parser, "x=1\n\ndef broken(");
+let parser = CommandParser::bash(); // stdin -> bash -n
+let matches = find_maximal_substrings(&parser, "echo hi; if then fi; echo ok");
 for m in matches {
     println!("{}..{} => {:?}", m.start(), m.end(), m.text);
 }
@@ -139,9 +158,10 @@ let matches = find_maximal_substrings(&rust, "pub fn ok() {}\n\nfn broken(");
 
 - `Parser` trait – implement `parse(&str) -> bool`
 - `FnParser` – parser from a closure/function
+- `PythonParser` – fast in-process Python parser (`rustpython-parser`)
 - `MarkdownParser` – permissive Markdown validator
 - `CommandParser` – stdin-based external command parser
-  - constructors: `new`, `bash`, `sh`, `python`, `powershell`, `yaml`, `toml`, `r`
+  - constructors: `new`, `bash`, `sh`, `python_external`, `powershell`, `yaml`, `toml`, `r`
   - helper: `parse_command_spec("...")`
 - `TempFileCommandParser` – file-based external command parser (`{file}` placeholder)
   - constructors: `new`, `rust`, `quarto`
@@ -161,7 +181,7 @@ This can produce overlapping matches when two valid regions cannot be merged int
 
 ## Performance
 
-The finder enumerates char-boundary substrings and may make up to `O(n^2)` parser calls. Each candidate parse is independent, so the CLI and library parallel APIs distribute these checks across threads (default: all cores). This is especially helpful for expensive external parsers. For very large inputs, keep in mind the number of parser calls is still quadratic; consider caching in your `Parser` implementation.
+The finder enumerates char-boundary substrings and may make up to `O(n^2)` parser calls. Each candidate parse is independent, so the CLI and library parallel APIs distribute these checks across threads (default: all cores). Python checks now use the in-process Rust parser rather than spawning Python for each candidate. For very large inputs, keep in mind the number of parser calls is still quadratic; consider caching in your `Parser` implementation.
 
 
 ## Examples
@@ -170,10 +190,23 @@ The finder enumerates char-boundary substrings and may make up to `O(n^2)` parse
 - Example inputs: `examples/inputs/`
 - Library examples:
   - `cargo run --example custom_parser`
+  - `cargo run --example python_parser`
   - `cargo run --example command_parser`
   - `cargo run --example config`
 
 See [`examples/README.md`](examples/README.md) for details.
+
+## Presentation
+
+A Quarto + React.js deck explaining the package is in [`presentations/`](presentations/):
+
+```bash
+quarto preview presentations/subparse.qmd
+# or
+quarto render presentations/subparse.qmd
+```
+
+See [`presentations/README.md`](presentations/README.md) for details. The deck uses React components loaded from CDNs, so viewing the rendered HTML requires network access (or local copies of the React/Babel scripts).
 
 ## Tests
 
@@ -188,4 +221,5 @@ Includes unit tests, integration tests for the CLI, and Rustdoc examples.
 - `rust` mode validates candidates as a Rust *library crate* (`rustc --crate-type lib`), so bare expressions may not parse by themselves.
 - `markdown` mode is intentionally permissive because CommonMark accepts most text; use `--cmd` with a stricter Markdown tool if needed.
 - `quarto` mode uses `quarto render` as a best-effort check and may be slower/heavier than pure syntax parsing.
-- External parser availability depends on installed tools (`python3`, `pwsh`, `rustc`, `quarto`, `Rscript`, PyYAML/tomli, etc.).
+- The built-in `python` parser is pure Rust and does not require Python. Its grammar follows `rustpython-parser`; if you need to match a specific installed Python version exactly, use `CommandParser::python_external()` or `--cmd`.
+- External parser availability depends on installed tools (`python3` for YAML/TOML and custom `--cmd` examples, `pwsh`, `rustc`, `quarto`, `Rscript`, PyYAML/tomli, etc.).
