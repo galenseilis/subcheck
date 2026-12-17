@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run from anywhere
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+run() {
+  echo
+  echo "== subparse $* =="
+  cargo run --quiet -- "$@"
+}
+
+run_maybe() {
+  echo
+  echo "== subparse $* =="
+  if ! cargo run --quiet -- "$@"; then
+    echo "(command failed; tool may be missing)"
+  fi
+}
+
+echo "Building/running examples with: cargo run --quiet --"
+echo "(Some parsers require external tools: python3/PyYAML, pwsh, rustc, quarto)"
+
+run --text 'echo hello; if then fi; echo ok' -p bash --offsets
+run examples/inputs/mixed_bash.txt -p bash --offsets
+
+run examples/inputs/mixed_python.txt -p python --offsets
+run --text $'import os\n\nBROKEN(' -p python --offsets
+
+run examples/inputs/mixed_rust.rs -p rust --offsets
+
+run examples/inputs/mixed_json.txt -p json --offsets
+run --text $'# Hello\n\nThis is *markdown*.\n' -p markdown --offsets
+run examples/inputs/mixed_markdown.md -p markdown --offsets
+
+# YAML and Quarto depend on external tools.
+run_maybe examples/inputs/mixed_yaml.txt -p yaml --offsets
+run_maybe examples/inputs/mixed_quarto.qmd -p quarto --offsets
+
+# PowerShell example (only if pwsh is installed)
+if command -v pwsh >/dev/null 2>&1; then
+  run --text $'Write-Output "hi"\nif ($true) { Write-Output "ok" }' -p powershell --offsets
+else
+  echo
+  echo "== powershell (skipped: pwsh not installed) =="
+fi
+
+# Custom parser example: only accept lines made of digits
+run --text $'a12b345c' --cmd "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s.isdigit() and s!=\"\" else 1)'" --offsets

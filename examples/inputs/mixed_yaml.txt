@@ -1,0 +1,7 @@
+name: ok
+items:
+  - a
+  - b
+---
+this: [is
+broken: yaml

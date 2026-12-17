@@ -1,0 +1,149 @@
+use std::fs;
+use std::process::Command;
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_subparse"))
+}
+
+#[test]
+fn cli_text_digits_with_custom_cmd() {
+    let out = bin()
+        .args([
+            "--text",
+            "a12b345c",
+            "--cmd",
+            "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s.isdigit() and s!=\"\" else 1)'",
+            "--offsets",
+        ])
+        .output()
+        .expect("run binary");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout, "1:3:12\n4:7:345\n");
+}
+
+#[test]
+fn cli_json_output_format() {
+    let out = bin()
+        .args([
+            "--text",
+            "a12b345c",
+            "--cmd",
+            "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s.isdigit() and s!=\"\" else 1)'",
+            "-f",
+            "json",
+        ])
+        .output()
+        .expect("run binary");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        stdout,
+        "[{\"start\":1,\"end\":3,\"text\":\"12\"},{\"start\":4,\"end\":7,\"text\":\"345\"}]\n"
+    );
+}
+
+#[test]
+fn cli_reads_file() {
+    let dir = std::env::temp_dir().join(format!("subparse-test-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("input.txt");
+    fs::write(&path, "a12b3").unwrap();
+
+    let out = bin()
+        .args([
+            path.to_str().unwrap(),
+            "--cmd",
+            "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s.isdigit() and s!=\"\" else 1)'",
+            "--offsets",
+        ])
+        .output()
+        .expect("run binary");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout, "1:3:12\n4:5:3\n");
+
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_dir(&dir);
+}
+
+#[test]
+fn cli_builtin_json_parser() {
+    let out = bin()
+        .args(["--text", "{\"a\": 1} xx [2]", "-p", "json", "--offsets"])
+        .output()
+        .expect("run binary");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    // Should find the two maximal JSON values.
+    assert!(stdout.contains("{\"a\": 1}"));
+    assert!(stdout.contains("[2]"));
+}
+
+#[test]
+fn cli_bash_parser_smoke() {
+    // bash should be available on Linux CI/dev environments used for this repo.
+    let out = bin()
+        .args([
+            "--text",
+            "echo hi; if then fi; echo ok",
+            "-p",
+            "bash",
+            "--offsets",
+        ])
+        .output()
+        .expect("run binary");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("echo hi; i"));
+    assert!(stdout.contains("f then fi; echo ok"));
+}
+
+#[test]
+fn cli_min_len_filter() {
+    let out = bin()
+        .args([
+            "--text",
+            "a12b345c",
+            "--cmd",
+            "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s.isdigit() and s!=\"\" else 1)'",
+            "--min-len",
+            "3",
+            "--offsets",
+        ])
+        .output()
+        .expect("run binary");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout, "4:7:345\n");
+}
+
+#[test]
+fn cli_json_output_escapes_text() {
+    let out = bin()
+        .args([
+            "--text",
+            "a\nb",
+            "--cmd",
+            "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s==\"a\\n\" else 1)'",
+            "-f",
+            "json",
+        ])
+        .output()
+        .expect("run binary");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout, "[{\"start\":0,\"end\":2,\"text\":\"a\\n\"}]\n");
+}

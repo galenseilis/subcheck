@@ -1,0 +1,3 @@
+echo "start"
+if then fi
+echo "end"

@@ -1,0 +1,17 @@
+[package]
+name = "subparse"
+version = "0.1.0"
+edition = "2024"
+description = "Find maximal-length substrings that parse according to a given parser"
+license = "MIT"
+repository = "https://github.com/galen/subparse"
+readme = "README.md"
+keywords = ["parser", "substring", "cli"]
+categories = ["command-line-utilities", "parsing"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+pretty_assertions = "1"
