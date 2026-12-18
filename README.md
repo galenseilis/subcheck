@@ -20,14 +20,35 @@ This is useful when you have mixed content and want to extract the largest chunk
 - Maximal-substring search over char boundaries
 - Parallel parse checks via Rayon (`--threads` / library parallel APIs)
 
-## Install / build
+## Install
+
+### From source (this repo)
+
+Prerequisite: [Rust toolchain](https://rustup.rs/) (`cargo`, `rustc`).
 
 ```bash
+git clone https://github.com/galenseilis/subcheck.git
+cd subcheck
 cargo build --release
-# binary at target/release/subcheck
 ```
 
-Run directly in this repo:
+The binary will be at:
+
+```bash
+./target/release/subcheck --help
+```
+
+Optional (install to your Cargo bin directory):
+
+```bash
+cargo install --path .
+# then run:
+subcheck --help
+```
+
+### Run without installing
+
+From the repo root:
 
 ```bash
 cargo run -- --help
@@ -51,7 +72,7 @@ subcheck examples/inputs/mixed_javascript.js -p javascript --offsets
 subcheck examples/inputs/mixed_python_compile.py -p python-bytecode-compile --offsets
 
 # Stricter Python code extraction (rejects prose-like bare names/expressions)
-subcheck foo.md -p python-script-ast --offsets
+subcheck mixed.md -p python-script-ast --offsets
 ```
 
 ### Built-in parsers (`-p`)
@@ -274,5 +295,5 @@ Includes unit tests, integration tests for the CLI, and Rustdoc examples.
 - The built-in `javascript` parser is pure Rust and does not require Node.js. It accepts standard scripts and ES modules, but not JSX or TypeScript syntax.
 - The built-in `python-bytecode-compile` parser follows RustPython compile rules, not a specific CPython version. Use `CommandParser::python_compile()` to check against an installed CPython.
 - The built-in `python-script-ast` parser is stricter than syntax/compile acceptance for prose-scanning: it rejects bare/prose top-level expressions but does not check names.
-- The built-in `python-static-exec` parser is a stricter static heuristic (no execution): compile + AST filters + no obvious undefined module-scope names (common builtins allowed).
+- The built-in `python-static-exec` parser is a stricter static heuristic (no execution): compile + AST filters + no obvious undefined module-scope names (common builtins allowed). It can still produce false positives/negatives for runtime success.
 - External parser availability depends on installed tools (`gcc`/`g++`, `python3` for YAML/TOML and custom `--cmd` examples, `pwsh`, `rustc`, `quarto`, `Rscript`, PyYAML/tomli, etc.).

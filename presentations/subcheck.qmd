@@ -158,7 +158,11 @@ const { useState } = React;
 const PARSERS = [
   { name: "bash", kind: "external", detail: "bash -n /dev/stdin", note: "Shell syntax check." },
   { name: "python", kind: "Rust crate", detail: "rustpython-parser", note: "In-process; no python3 required." },
-  { name: "python-compile", kind: "Rust crate", detail: "RustPython compiler", note: "Builds bytecode in exec mode; rejects module-level return/break." },
+  { name: "python-ast", kind: "Rust crate", detail: "rustpython-parser", note: "AST/grammar parse only (module mode)." },
+  { name: "python-bytecode-compile", kind: "Rust crate", detail: "RustPython compiler", note: "Exec-mode bytecode compile; catches compile/scope errors." },
+  { name: "python-script-ast", kind: "Rust crate", detail: "AST filter", note: "Rejects bare/prose top-level expressions." },
+  { name: "python-static-exec", kind: "Rust heuristic", detail: "static exec check", note: "Compile + AST + no obvious undefined module-scope names (no execution)." },
+  { name: "c/cpp", kind: "External command", detail: "gcc/g++ -fsyntax-only", note: "Syntax-checks C/C++ candidates via compiler front end." },
   { name: "javascript", kind: "Rust crate", detail: "Oxc parser", note: "In-process; no Node.js required. Scripts and ES modules." },
   { name: "powershell", kind: "external", detail: "pwsh + PSParser::Tokenize", note: "Requires PowerShell 7+." },
   { name: "rust", kind: "temp file", detail: "rustc --crate-type lib", note: "Checks a snippet as a library crate." },
@@ -205,7 +209,7 @@ Scan text, a file, or stdin:
 
 ```bash
 subcheck --text 'echo hello; if then fi; echo ok' -p bash --offsets
-subcheck examples/inputs/mixed_python.txt -p python --offsets
+subcheck examples/inputs/mixed_python.txt -p python-ast --offsets
 cat input.txt | subcheck - -p json
 ```
 
@@ -248,14 +252,14 @@ find_maximal_substrings_parallel(&parser, input, 0); // 0 = all cores
 
 ## Python, Python-compile, and JavaScript are Rust-backed
 
-The built-in `-p python` parser uses `rustpython-parser`.
+The built-in `-p python-ast` parser uses `rustpython-parser` (aliases preserved: `python`, `python-compile`, `python-code`, `python-would-run`).
 
 - no `python3` process per candidate
 - works when Python is not installed
 - parses in module/exec mode
 - compatible with the parallel finder
 
-`-p python-compile` additionally builds RustPython bytecode.
+`-p python-bytecode-compile` builds RustPython bytecode; `python-script-ast` and `python-static-exec` add stricter static filters (no execution).
 
 - catches compile-time errors parsing misses
 - rejects module-level `return`, `break`, `continue`
