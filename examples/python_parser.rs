@@ -1,22 +1,21 @@
-use subcheck::{Parser, PythonParser, find_maximal_substrings};
+use subcheck::{Parser, PythonChecker, find_maximal_substrings};
 
 fn main() {
-    // The built-in Python parser is implemented in Rust via `rustpython-parser`.
-    // It parses in-process, so it does not spawn `python3` for each candidate.
-    let parser = PythonParser;
+    // Built-in Python checker is in-process (RustPython) and static (no execution).
+    // It accepts code that compiles and passes conservative "would-run" heuristics.
+    let checker = PythonChecker;
 
     let input = r#"
 def good():
     return 1
 
-def broken(
-    return 2
-
+python
+print(undeclared_name)
 x = 10
 "#;
 
-    let matches = find_maximal_substrings(&parser, input);
-    println!("Parser: {}", parser.name());
+    let matches = find_maximal_substrings(&checker, input);
+    println!("Checker: {}", checker.name());
     for m in matches {
         println!("--- {}..{} ---", m.start(), m.end());
         println!("{}", m.text);

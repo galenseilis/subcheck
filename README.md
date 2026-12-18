@@ -10,15 +10,14 @@ This is useful when you have mixed content and want to extract the largest chunk
 
 ## Features
 
-- Library API for custom parsers (`Parser` trait, `FnParser`)
-- Fast in-process Python syntax checks via `rustpython-parser` (no `python3` process)
-- In-process Python compile checks via RustPython (catches module-level `return`/`break`/`continue`)
-- Fast in-process JavaScript syntax checks via Oxc (no Node.js process)
-- External command parsers (stdin-based or temp-file based)
-- Built-in parser presets for common formats/languages
+- Library API for custom checkers (`Parser` trait, `FnParser`)
+- One built-in checker per language/format (best-effort static validation)
+- Python checker is static and in-process (compile + AST filters + undefined-name heuristic; no execution)
+- JavaScript checker is static and in-process via Oxc (no Node.js process)
+- C/C++/shell/PowerShell/Rust/YAML/TOML/R/Quarto checks via external tools (when installed)
 - CLI with text/file input and text/JSON output
 - Maximal-substring search over char boundaries
-- Parallel parse checks via Rayon (`--threads` / library parallel APIs)
+- Parallel checks via Rayon (`--threads` / library parallel APIs)
 
 ## Install
 
@@ -68,34 +67,29 @@ subcheck path/to/input.txt -p bash --offsets
 # Scan JavaScript without Node.js
 subcheck examples/inputs/mixed_javascript.js -p javascript --offsets
 
-# Compile-check Python without Python installed
-subcheck examples/inputs/mixed_python_compile.py -p python-bytecode-compile --offsets
-
-# Stricter Python code extraction (rejects prose-like bare names/expressions)
-subcheck mixed.md -p python-script-ast --offsets
+# Python (static check: syntax/compile + "would-run" heuristics, no execution)
+subcheck mixed.md -p python --offsets
 ```
 
-### Built-in parsers (`-p`)
+### Built-in checkers (`-p` / `--checker`)
 
-- `bash` – `bash -n /dev/stdin` (default)
+One built-in checker per language/format. Checkers are best-effort static validation (syntax/parse/compile checks; no execution). Where "would run" is meaningful (currently Python), the checker also applies conservative static heuristics.
+
+- `bash` – `bash -n /dev/stdin`
 - `sh` – `sh -n /dev/stdin`
-- `python-ast` (alias `python`) – Python module AST parse (syntax/grammar only; RustPython, in-process, no execution)
-- `python-bytecode-compile` (alias `python-compile`) – Python exec-mode bytecode compile check (RustPython; compile/scope errors, no execution)
-- `python-script-ast` (alias `python-code`) – Python AST fragment filter for script-like statements (rejects bare/prose top-level expressions)
-- `python-static-exec` (alias `python-would-run`) – static “would likely run” heuristic (compile + AST filters + no obvious undefined module-scope names; no execution)
-- `javascript` – in-process Rust parser via Oxc (no Node.js installation required)
-- `c` – C syntax check via `gcc -x c -fsyntax-only -` (requires gcc)
-- `cpp` – C++ syntax check via `g++ -x c++ -fsyntax-only -` (requires g++)
-- `powershell` – `pwsh` + `[System.Management.Automation.PSParser]::Tokenize(...)` (PowerShell 7+)
-- `rust` – `rustc` compile check on a temp `.rs` file (compiled as a library crate)
-- `markdown` – permissive validator (non-empty UTF-8 text with no NUL bytes)
-- `yaml` – `python3` + `yaml.safe_load(...)` (requires PyYAML)
-- `toml` – `python3` + `tomllib`/`tomli` (requires Python 3.11+ or `tomli`)
-  - Example: `subcheck examples/inputs/mixed_toml.toml -p toml --offsets`
-- `r` – `Rscript --vanilla -e "parse(text=...)"` (requires R)
-- `quarto` – `quarto render --to markdown` on a temp `.qmd` (best-effort parse/render check)
-- `json` – built-in JSON structural validator
-- `line` – simple demo parser (single line, no NUL/newline)
+- `python` – static check (RustPython compile + AST/script filters + no obvious undefined module-scope names; no execution)
+- `javascript` – static syntax parse (Oxc, in-process)
+- `c` – static syntax check (`gcc -x c -fsyntax-only -`)
+- `cpp` – static syntax check (`g++ -x c++ -fsyntax-only -`)
+- `powershell` – static syntax check (`pwsh` PSParser tokenization; no execution)
+- `rust` – static compile/syntax check (`rustc --crate-type lib` on a temp file)
+- `markdown` – permissive structural check (non-empty UTF-8 text without NUL bytes)
+- `yaml` – static parse/load check (`python3` + PyYAML `safe_load`)
+- `toml` – static parse check (`python3` + `tomllib`/`tomli`)
+- `r` – static parse check (`Rscript parse(text=...)`)
+- `quarto` – static render/parse check (`quarto render --to markdown` on temp file)
+- `json` – structural validity check
+- `line` – plain single-line text check (no NUL/newline)
 
 ### Custom external parser (`--cmd`)
 
@@ -152,35 +146,19 @@ assert_eq!(
 );
 ```
 
-### Python parser (pure Rust)
+### Python checker (pure Rust)
 
 ```rust
-use subcheck::{PythonParser, find_maximal_substrings};
+use subcheck::{PythonChecker, find_maximal_substrings};
 
-let parser = PythonParser;
-let matches = find_maximal_substrings(&parser, "x = 1\n\ndef broken(\n");
+let checker = PythonChecker;
+let matches = find_maximal_substrings(&checker, "x = 1\ndef broken(");
 for m in matches {
     println!("{}..{} => {:?}", m.start(), m.end(), m.text);
 }
 ```
 
-`PythonParser` parses source in `exec`/module mode using `rustpython-parser`. It is `Sync`, works with the parallel finder, and does not shell out to Python.
-
-If you specifically want to validate with an installed Python interpreter, use `CommandParser::python_external()` or `--cmd "python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'"`.
-
-### Python compile check (pure Rust)
-
-```rust
-use subcheck::{PythonCompileParser, find_maximal_substrings};
-
-let parser = PythonCompileParser;
-let matches = find_maximal_substrings(&parser, "x = 1\n\nreturn 1\n");
-for m in matches {
-    println!("{}..{} => {:?}", m.start(), m.end(), m.text);
-}
-```
-
-`PythonCompileParser` builds a RustPython bytecode object in `exec` mode. This is stricter than `PythonParser`: syntax that parses but cannot compile, such as a module-level `return`, `break`, or `continue`, is rejected. It is `Sync`, works with the parallel finder, and does not shell out to Python. Rules follow RustPython rather than a specific CPython version; use `CommandParser::python_compile()` for an exact check with an installed CPython.
+`PythonChecker` compiles candidates in `exec` mode with RustPython, then applies conservative static filters (no execution): it rejects prose-like top-level expressions and obvious undefined module-scope names. It is `Sync`, works with the parallel finder, and does not shell out to Python. It cannot prove runtime success; use `CommandParser::python_external()` or `--cmd` if you specifically want an installed interpreter.
 
 ### JavaScript parser (pure Rust)
 
@@ -224,8 +202,7 @@ let matches = find_maximal_substrings(&rust, "pub fn ok() {}\n\nfn broken(");
 
 - `Parser` trait – implement `parse(&str) -> bool`
 - `FnParser` – parser from a closure/function
-- `PythonParser` – fast in-process Python parser (`rustpython-parser`)
-- `PythonCompileParser` – in-process Python compile check (RustPython bytecode compiler)
+- `PythonChecker` – in-process Python static checker (RustPython compile + conservative "would-run" filters; no execution)
 - `JavaScriptParser` – fast in-process JavaScript parser (Oxc)
 - `MarkdownParser` – permissive Markdown validator
 - `CommandParser` – stdin-based external command parser
@@ -249,7 +226,7 @@ This can produce overlapping matches when two valid regions cannot be merged int
 
 ## Performance
 
-The finder enumerates char-boundary substrings and may make up to `O(n^2)` parser calls. Each candidate parse is independent, so the CLI and library parallel APIs distribute these checks across threads (default: all cores). Python, Python-compile, and JavaScript checks use in-process Rust parsers rather than spawning a language runtime for each candidate. For very large inputs, keep in mind the number of parser calls is still quadratic; consider caching in your `Parser` implementation.
+The finder enumerates char-boundary substrings and may make up to `O(n^2)` parser calls. Each candidate parse is independent, so the CLI and library parallel APIs distribute these checks across threads (default: all cores). Python and JavaScript checks use in-process Rust parsers rather than spawning a language runtime for each candidate. For very large inputs, keep in mind the number of parser calls is still quadratic; consider caching in your `Parser` implementation.
 
 
 ## Examples
@@ -259,7 +236,6 @@ The finder enumerates char-boundary substrings and may make up to `O(n^2)` parse
 - Library examples:
   - `cargo run --example custom_parser`
   - `cargo run --example python_parser`
-  - `cargo run --example python_compile_parser`
   - `cargo run --example javascript_parser`
   - `cargo run --example command_parser`
   - `cargo run --example config`
@@ -291,9 +267,6 @@ Includes unit tests, integration tests for the CLI, and Rustdoc examples.
 - `rust` mode validates candidates as a Rust *library crate* (`rustc --crate-type lib`), so bare expressions may not parse by themselves.
 - `markdown` mode is intentionally permissive because CommonMark accepts most text; use `--cmd` with a stricter Markdown tool if needed.
 - `quarto` mode uses `quarto render` as a best-effort check and may be slower/heavier than pure syntax parsing.
-- The built-in `python-ast` parser is pure Rust and does not require Python. Its grammar follows `rustpython-parser`; if you need to match a specific installed Python version exactly, use `CommandParser::python_external()` or `--cmd`.
 - The built-in `javascript` parser is pure Rust and does not require Node.js. It accepts standard scripts and ES modules, but not JSX or TypeScript syntax.
-- The built-in `python-bytecode-compile` parser follows RustPython compile rules, not a specific CPython version. Use `CommandParser::python_compile()` to check against an installed CPython.
-- The built-in `python-script-ast` parser is stricter than syntax/compile acceptance for prose-scanning: it rejects bare/prose top-level expressions but does not check names.
-- The built-in `python-static-exec` parser is a stricter static heuristic (no execution): compile + AST filters + no obvious undefined module-scope names (common builtins allowed). It can still produce false positives/negatives for runtime success.
+- The built-in `python` checker follows RustPython compile rules (not a specific CPython version) and applies conservative static "would-run" filters. It can still produce false positives/negatives for runtime success. Use `CommandParser::python_compile()` to check compilation against an installed CPython.
 - External parser availability depends on installed tools (`gcc`/`g++`, `python3` for YAML/TOML and custom `--cmd` examples, `pwsh`, `rustc`, `quarto`, `Rscript`, PyYAML/tomli, etc.).

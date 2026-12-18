@@ -5,10 +5,10 @@ Runnable examples for the `subcheck` CLI and library.
 ## Prerequisites
 
 - Rust toolchain (`cargo`)
-- No Node.js or Python installation is needed for the built-in JavaScript, Python, and Python-compile parsers; all are Rust-backed.
-- Optional external tools for specific built-in parsers:
+- No Node.js or Python installation is needed for the built-in JavaScript and Python checkers; both are in-process Rust.
+- Optional external tools for specific built-in checkers:
   - `bash` / `sh` (usually installed)
-  - `python3` (for a custom `--cmd` demo, YAML, and TOML; not needed for `-p python-ast`)
+  - `python3` (for a custom `--cmd` demo, YAML, and TOML; not needed for `-p python`)
   - `PyYAML` (`python3 -m pip install pyyaml`) for `-p yaml`
   - `tomli` (only needed on Python < 3.11) for `-p toml`
   - `Rscript` (R) for `-p r`
@@ -33,11 +33,8 @@ This runs `cargo run --quiet -- ...` against sample inputs in `examples/inputs/`
 cargo run -- --text 'echo hello; if then fi; echo ok' -p bash --offsets
 cargo run -- examples/inputs/mixed_bash.txt -p bash --offsets
 
-# Python (in-process Rust parser; no Python installation required)
-cargo run -- examples/inputs/mixed_python.txt -p python-ast --offsets
-
-# Python compile check (rejects module-level return/break/continue)
-cargo run -- examples/inputs/mixed_python_compile.py -p python-bytecode-compile --offsets
+# Python (in-process static checker; no Python installation required)
+cargo run -- examples/inputs/mixed_python.txt -p python --offsets
 
 # JavaScript (in-process Oxc parser; no Node.js installation required)
 cargo run -- examples/inputs/mixed_javascript.js -p javascript --offsets
@@ -79,15 +76,13 @@ cargo run -- examples/inputs/mixed_bash.txt -p bash --offsets --threads 2
 ```bash
 cargo run --example custom_parser
 cargo run --example python_parser
-cargo run --example python_compile_parser
 cargo run --example javascript_parser
 cargo run --example command_parser
 cargo run --example config
 ```
 
 - `custom_parser`: uses a closure (`FnParser`) to accept digit-only substrings.
-- `python_parser`: uses `PythonParser` (powered by `rustpython-parser`) to find maximal Python-parseable fragments in-process.
-- `python_compile_parser`: compares syntax parsing with `PythonCompileParser`, which builds bytecode and rejects module-level `return`/`break`/`continue`.
+- `python_parser`: uses `PythonChecker` (in-process RustPython) to find maximal Python code fragments with static "would-run" heuristics (no execution).
 - `javascript_parser`: uses `JavaScriptParser` (powered by Oxc) to find maximal JavaScript-parseable fragments in-process.
 - `command_parser`: uses an external command parser (`CommandParser::bash()`) to show subprocess-based parsing.
 - `config`: shows `FinderConfig` options (`min_len`, `ignore_whitespace_only`) and the parallel API.

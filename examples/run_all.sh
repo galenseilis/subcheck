@@ -21,21 +21,17 @@ run_maybe() {
 
 echo "Building/running examples with: cargo run --quiet --"
 echo "(Some parsers require external tools: python3/PyYAML/tomli for YAML/TOML/custom cmd, Rscript, pwsh, rustc, quarto)"
-echo "(The built-in Python, Python-compile, and JavaScript parsers are in-process Rust and do not require Python or Node.js.)"
+echo "(The built-in Python and JavaScript checkers are in-process Rust and do not require Python or Node.js.)"
 
 run --text 'echo hello; if then fi; echo ok' -p bash --offsets
 run examples/inputs/mixed_bash.txt -p bash --offsets
 run examples/inputs/mixed_bash.txt -p bash --offsets --threads 2
 
-# Python built-in parser now uses rustpython-parser in-process (no python3 process).
-run examples/inputs/mixed_python.txt -p python-ast --offsets
-run --text $'import os\n\nBROKEN(' -p python-ast --offsets
-
-# Python compile check also runs in-process, but rejects module-level return/break.
-run examples/inputs/mixed_python_compile.py -p python-bytecode-compile --offsets
-run --text $'return 1\n' -p python-bytecode-compile --offsets
-run --text $'python\nimport time\nprint(time.time())\n' -p python-script-ast --offsets
-run --text $'python\nimport time\nprint(time.time())\n' -p python-static-exec --offsets
+# Python built-in checker is in-process (RustPython), static, no execution.
+run examples/inputs/mixed_python.txt -p python --offsets
+run --text $'import os\n\nBROKEN(' -p python --offsets
+run --text $'return 1\n' -p python --offsets
+run --text $'python\nimport time\nprint(time.time())\n' -p python --offsets
 
 # JavaScript built-in parser uses Oxc in-process (no node process).
 run examples/inputs/mixed_javascript.js -p javascript --offsets

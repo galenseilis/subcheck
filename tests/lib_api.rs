@@ -1,8 +1,8 @@
 use subcheck::{
-    CommandParser, FinderConfig, FnParser, JavaScriptParser, MarkdownParser, Parser,
-    PythonCompileParser, PythonParser, default_thread_count, find_maximal_substrings,
-    find_maximal_substrings_parallel, find_maximal_substrings_parallel_with_config,
-    find_maximal_substrings_with_config, parse_command_spec,
+    CommandParser, FinderConfig, FnParser, JavaScriptParser, MarkdownParser, Parser, PythonChecker,
+    default_thread_count, find_maximal_substrings, find_maximal_substrings_parallel,
+    find_maximal_substrings_parallel_with_config, find_maximal_substrings_with_config,
+    parse_command_spec,
 };
 
 #[test]
@@ -56,84 +56,39 @@ fn markdown_parser_is_permissive() {
 }
 
 #[test]
-fn python_parser_uses_rust_parser() {
-    let p = PythonParser;
-    assert_eq!(p.name(), "python-ast");
+fn python_checker_uses_static_checks() {
+    let p = PythonChecker;
+    assert_eq!(p.name(), "python");
     assert!(p.parse("x = 1\n"));
     assert!(p.parse("def ok():\n    return 1\n"));
-    assert!(p.parse("# comment only\n"));
+    assert!(!p.parse("# comment only\n")); // no executable/meaningful code
     assert!(!p.parse("def broken(\n"));
     assert!(!p.parse("if True\n    pass\n"));
-}
-
-#[test]
-fn python_parser_finder_returns_whole_valid_program() {
-    let input = "x = 1\nprint(x)\n";
-    let ms = find_maximal_substrings(&PythonParser, input);
-    assert_eq!(ms.len(), 1);
-    assert_eq!(ms[0].text, input);
-    assert_eq!(ms[0].range, 0..input.len());
-}
-
-#[test]
-fn python_parser_parallel_matches_sequential() {
-    let input = "x = 1\nprint(x)\n";
-    let seq = find_maximal_substrings(&PythonParser, input);
-    let par = find_maximal_substrings_parallel(&PythonParser, input, 2);
-    assert_eq!(par, seq);
-}
-
-#[test]
-fn python_compile_parser_checks_compile_time_errors() {
-    let p = PythonCompileParser;
-    assert_eq!(p.name(), "python-bytecode-compile");
-    assert!(p.parse("x = 1\n"));
-    assert!(p.parse("def ok():\n    return 1\n"));
-    assert!(!p.parse("def broken(\n"));
-    // These parse as Python grammar but fail compilation outside their valid context.
+    // compile/scope errors rejected
     assert!(!p.parse("return 1\n"));
     assert!(!p.parse("break\n"));
-    assert!(!p.parse("continue\n"));
+    // prose/bare names rejected by static would-run heuristic
+    assert!(!p.parse("python\n"));
+    assert!(!p.parse("that\n"));
+    // undefined module-scope name rejected
+    assert!(!p.parse("print(undeclared_name)\n"));
 }
 
 #[test]
-fn python_compile_parser_is_stricter_than_python_parser() {
-    let source = "return 1\n";
-    assert!(PythonParser.parse(source));
-    assert!(!PythonCompileParser.parse(source));
-}
-
-#[test]
-fn python_compile_parser_finder_returns_whole_valid_program() {
+fn python_checker_finder_returns_whole_valid_program() {
     let input = "x = 1\nprint(x)\n";
-    let ms = find_maximal_substrings(&PythonCompileParser, input);
+    let ms = find_maximal_substrings(&PythonChecker, input);
     assert_eq!(ms.len(), 1);
     assert_eq!(ms[0].text, input);
     assert_eq!(ms[0].range, 0..input.len());
 }
 
 #[test]
-fn python_compile_parser_parallel_matches_sequential() {
-    let input = "def ok():\n    return 1\n";
-    let seq = find_maximal_substrings(&PythonCompileParser, input);
-    let par = find_maximal_substrings_parallel(&PythonCompileParser, input, 2);
+fn python_checker_parallel_matches_sequential() {
+    let input = "def ok():\n    return 1\nprint(ok())\n";
+    let seq = find_maximal_substrings(&PythonChecker, input);
+    let par = find_maximal_substrings_parallel(&PythonChecker, input, 2);
     assert_eq!(par, seq);
-}
-
-#[test]
-fn command_parser_python_compile_smoke_when_available() {
-    let has_py = std::process::Command::new("python3")
-        .args(["-c", "import sys"])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !has_py {
-        eprintln!("skipping python-bytecode-compile command smoke test (python3 not available)");
-        return;
-    }
-    let p = CommandParser::python_compile();
-    assert!(p.parse("x = 1\n"));
-    assert!(!p.parse("return 1\n"));
 }
 
 #[test]

@@ -1,8 +1,8 @@
 //! `subcheck` finds maximal-length substrings that parse according to a given parser.
 //!
 //! The crate provides:
-//! - a small [`Parser`] trait for plugging in any syntax/validation logic,
-//! - built-in parser adapters ([`FnParser`], [`PythonParser`], [`PythonCompileParser`], [`PythonCodeParser`], [`PythonWouldRunParser`], [`JavaScriptParser`], [`CommandParser`], [`TempFileCommandParser`], [`MarkdownParser`]),
+//! - a small [`Parser`] trait (checker interface) for plugging in any syntax/validation logic,
+//! - built-in checkers/adapters ([`FnParser`], [`PythonChecker`], [`JavaScriptParser`], [`CommandParser`], [`TempFileCommandParser`], [`MarkdownParser`]; lower-level Python parsers also available),
 //! - a finder that returns maximal parseable substrings ([`find_maximal_substrings`]).
 //!
 //! ## What "maximal" means
@@ -126,165 +126,20 @@ where
     func: F,
 }
 
-/// A Python syntax parser implemented in pure Rust via `rustpython-parser`.
+/// Built-in Python checker (best-effort static, no execution).
 ///
-/// This is the preferred Python parser: it parses in-process, is `Sync`, and does
-/// not spawn `python3` for every candidate substring. Source is parsed as a Python
-/// module, matching `ast.parse(...)` in `exec` mode. If you need validation from a
-/// specific installed Python interpreter, use [`CommandParser::python_external`] instead.
-///
-/// # Example
-///
-/// ```rust
-/// use subcheck::{Parser, PythonParser};
-///
-/// let p = PythonParser;
-/// assert!(p.parse("x = 1\n"));
-/// assert!(!p.parse("def broken("));
-/// ```
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PythonParser;
-
-impl Parser for PythonParser {
-    fn parse(&self, input: &str) -> bool {
-        parse(input, Mode::Module, "<subcheck>").is_ok()
-    }
-
-    fn name(&self) -> &str {
-        "python-ast"
-    }
-}
-
-/// A Python compile-check parser implemented in pure Rust via RustPython.
-///
-/// Unlike [`PythonParser`], which only checks grammar, this parser builds a bytecode
-/// code object in `exec` mode. That catches compile-time errors that parsing alone
-/// misses, such as a `return` outside a function or `break` outside a loop.
-///
-/// It runs in-process and is `Sync`, so it works with the parallel finder. The grammar
-/// and compile checks follow RustPython, not a specific CPython release; use
-/// [`CommandParser::python_compile`] if you need CPython's exact `compile()` behavior.
-///
-/// # Example
-///
-/// ```rust
-/// use subcheck::{Parser, PythonCompileParser};
-///
-/// let p = PythonCompileParser;
-/// assert!(p.parse("x = 1\n"));
-/// assert!(!p.parse("return 1\n"));
-/// ```
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PythonCompileParser;
-
-impl Parser for PythonCompileParser {
-    fn parse(&self, input: &str) -> bool {
-        compile(
-            input,
-            CompileMode::Exec,
-            "<subcheck>".to_string(),
-            CompileOpts::default(),
-        )
-        .is_ok()
-    }
-
-    fn name(&self) -> &str {
-        "python-bytecode-compile"
-    }
-}
-
-/// A stricter Python "code" parser for extracting script-like Python fragments.
-///
-/// This is more rigid than [`PythonCompileParser`]: it requires the input to parse as
-/// a Python module and rejects inputs that are empty/comments-only or consist only of
-/// top-level bare expression statements that look accidental in prose (e.g. Name,
-/// Constant, Compare, BoolOp, BinOp, UnaryOp, Attribute, Subscript, Lambda, etc.).
-///
-/// Top-level executable/declarative statements are accepted (`import`, `def`, `class`,
-/// assignments, control flow, `print(...)` calls, etc.).
-///
-/// Use this when scanning mixed prose/markdown for Python code; use
-/// [`PythonCompileParser`] when you want CPython/RustPython compile-acceptance.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PythonCodeParser;
-
-impl Parser for PythonCodeParser {
-    fn parse(&self, input: &str) -> bool {
-        let Ok(ast) = parse(input, Mode::Module, "<subcheck>") else {
-            return false;
-        };
-        let rustpython_parser::ast::Mod::Module(module) = ast else {
-            return false;
-        };
-        if module.body.is_empty() {
-            return false;
-        }
-
-        let mut has_meaningful = false;
-        for stmt in &module.body {
-            use rustpython_parser::ast::Stmt;
-            match stmt {
-                Stmt::Expr(expr_stmt) => {
-                    if is_meaningful_python_expr(&expr_stmt.value) {
-                        has_meaningful = true;
-                    } else if is_disallowed_top_level_python_expr(&expr_stmt.value) {
-                        // Bare/prose-like top-level expression (e.g. `python`, `that`, comparisons).
-                        return false;
-                    }
-                    // else neutral expression (string constant/docstring-like) is allowed.
-                }
-                Stmt::Pass(_) => return false,
-                _ => {
-                    has_meaningful = true;
-                }
-            }
-        }
-        has_meaningful
-    }
-
-    fn name(&self) -> &str {
-        "python-script-ast"
-    }
-}
-
-fn is_meaningful_python_expr(expr: &rustpython_parser::ast::Expr) -> bool {
-    use rustpython_parser::ast::Expr;
-    matches!(
-        expr,
-        Expr::Call(_) | Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) | Expr::NamedExpr(_)
-    )
-}
-
-fn is_disallowed_top_level_python_expr(expr: &rustpython_parser::ast::Expr) -> bool {
-    // Reject prose-like/bare expressions as standalone top-level statements.
-    // Allow docstring-like string constants as neutral, and executable expressions as meaningful.
-    use rustpython_parser::ast::{Constant, Expr};
-    if is_meaningful_python_expr(expr) {
-        return false;
-    }
-    match expr {
-        Expr::Constant(c) => !matches!(c.value, Constant::Str(_) | Constant::Bytes(_)),
-        // Joined strings can appear as docstrings in some forms; treat as neutral.
-        Expr::JoinedStr(_) => false,
-        _ => true,
-    }
-}
-
-/// A very strict Python parser meant for "would likely run" code extraction.
-///
-/// Static/no-exec checks:
+/// Checks:
 /// - compiles as Python `exec` (RustPython compiler)
 /// - parses as a non-empty module
-/// - rejects prose-like top-level expression statements (only allows call/await/yield/yield-from/named expr)
-/// - rejects modules that reference obviously undefined names at module scope
-///   (best-effort heuristic; common builtins are allowed)
+/// - rejects prose-like/bare top-level expression statements
+/// - rejects obvious undefined module-scope names (heuristic; common builtins allowed)
 ///
-/// This is intentionally conservative/heuristic: it cannot prove runtime success,
-/// but it filters common false positives from `python`/`python-compile` (e.g. `that`, `python`).
+/// This is conservative and cannot prove runtime success, but it is stricter than
+/// syntax-only parsing for extracting code-like fragments from mixed text.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct PythonWouldRunParser;
+pub struct PythonChecker;
 
-impl Parser for PythonWouldRunParser {
+impl Parser for PythonChecker {
     fn parse(&self, input: &str) -> bool {
         if compile(
             input,
@@ -322,7 +177,6 @@ impl Parser for PythonWouldRunParser {
             return false;
         }
 
-        // Undefined-name heuristic (module-scope, best-effort).
         use std::collections::HashSet;
         let mut defined: HashSet<String> = [
             "print",
@@ -408,9 +262,6 @@ impl Parser for PythonWouldRunParser {
         for stmt in &module.body {
             collect_defined_names_top_level(stmt, &mut defined);
         }
-        // also treat function args as defined when scanning inside function bodies by collecting loads there
-        // against a per-scope set; for simplicity we only enforce undefined-name check at module level
-        // for module-level statements/expressions.
         let mut loaded: HashSet<String> = HashSet::new();
         for stmt in &module.body {
             collect_module_loaded_names_stmt(stmt, &mut loaded);
@@ -419,9 +270,18 @@ impl Parser for PythonWouldRunParser {
     }
 
     fn name(&self) -> &str {
-        "python-static-exec"
+        "python"
     }
 }
+
+/// Backward-compatible alias (legacy name; same static checker behavior).
+pub type PythonParser = PythonChecker;
+/// Backward-compatible alias (legacy name; same static checker behavior).
+pub type PythonCompileParser = PythonChecker;
+/// Backward-compatible alias (legacy name; same static checker behavior).
+pub type PythonCodeParser = PythonChecker;
+/// Backward-compatible alias (legacy name; same static checker behavior).
+pub type PythonWouldRunParser = PythonChecker;
 
 fn is_runnable_python_stmt(stmt: &rustpython_parser::ast::Stmt) -> bool {
     use rustpython_parser::ast::{Expr, Stmt};
@@ -952,7 +812,7 @@ impl CommandParser {
     /// Python syntax check by spawning `python3` and calling `ast.parse`.
     ///
     /// This is an external/subprocess parser and is much slower than the built-in
-    /// [`PythonParser`]. Requires `python3` on `PATH`.
+    /// [`PythonChecker`]. Requires `python3` on `PATH`.
     pub fn python_external() -> Self {
         Self::new(
             "python3",
@@ -965,9 +825,8 @@ impl CommandParser {
 
     /// Python compile check by spawning `python3` and calling `compile(..., "exec")`.
     ///
-    /// This uses the installed CPython interpreter, so it matches that interpreter's
-    /// compile-time rules exactly. It is slower than the in-process
-    /// [`PythonCompileParser`] and requires `python3` on `PATH`.
+    /// This uses the installed CPython interpreter. Prefer [`PythonChecker`] for the
+    /// built-in static checker (no subprocess, no execution).
     pub fn python_compile() -> Self {
         Self::new(
             "python3",
@@ -980,8 +839,8 @@ impl CommandParser {
 
     /// Backwards-compatible alias for [`CommandParser::python_external`].
     ///
-    /// Prefer [`PythonParser`] for Python parsing; it is in-process and much faster.
-    #[deprecated(note = "use PythonParser (fast, in-process) or CommandParser::python_external()")]
+    /// Prefer [`PythonChecker`] for Python checking; it is in-process and much faster.
+    #[deprecated(note = "use PythonChecker (fast, in-process) or CommandParser::python_external()")]
     pub fn python() -> Self {
         Self::python_external()
     }

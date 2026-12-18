@@ -2,15 +2,14 @@ use anyhow::{Context, Result};
 use clap::{Parser as ClapParser, ValueEnum};
 use std::path::PathBuf;
 use subcheck::{
-    CommandParser, FinderConfig, FnParser, JavaScriptParser, Parser, PythonCodeParser,
-    PythonCompileParser, PythonParser, PythonWouldRunParser, TempFileCommandParser,
+    CommandParser, FinderConfig, FnParser, JavaScriptParser, Parser, TempFileCommandParser,
     default_thread_count, find_maximal_substrings_parallel_with_config, parse_command_spec,
     read_input,
 };
 
 #[derive(ClapParser, Debug)]
 #[command(name = "subcheck")]
-#[command(about = "Find maximal-length substrings that parse according to a given parser")]
+#[command(about = "Find maximal-length substrings that are accepted by a checker")]
 struct Cli {
     /// Input file to scan. Use '-' to read from stdin.
     #[arg(value_name = "FILE", conflicts_with = "text")]
@@ -20,11 +19,11 @@ struct Cli {
     #[arg(long, short = 't', conflicts_with = "input")]
     text: Option<String>,
 
-    /// Built-in parser to use.
-    #[arg(long, short = 'p', value_enum, default_value_t = BuiltinParser::Bash)]
-    parser: BuiltinParser,
+    /// Built-in checker to use.
+    #[arg(long = "parser", short = 'p', visible_alias = "checker", value_enum, default_value_t = BuiltinChecker::Bash)]
+    parser: BuiltinChecker,
 
-    /// External parser command. The candidate substring is sent to stdin; exit 0 = parse success.
+    /// External checker command. The candidate substring is sent to stdin; exit 0 = accepted.
     /// Example: --cmd "bash -n /dev/stdin" or --cmd "python3 -c 'import json,sys; json.load(sys.stdin)'"
     #[arg(long)]
     cmd: Option<String>,
@@ -45,54 +44,45 @@ struct Cli {
     #[arg(long)]
     offsets: bool,
 
-    /// Number of worker threads for parse checks. Default: all available cores.
+    /// Number of worker threads for checks. Default: all available cores.
     #[arg(long, short = 'j', value_name = "N")]
     threads: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum BuiltinParser {
-    /// Bash syntax check via `bash -n /dev/stdin`
+enum BuiltinChecker {
+    /// Bash static syntax check (`bash -n /dev/stdin`)
     Bash,
-    /// Sh syntax check via `sh -n /dev/stdin`
+    /// Sh static syntax check (`sh -n /dev/stdin`)
     Sh,
-    /// Python module AST parse (syntax/grammar only; RustPython parser, in-process, no execution)
-    #[value(name = "python-ast", alias = "python")]
-    PythonAst,
-    /// Python exec-mode bytecode compile (RustPython compiler; catches compile/scope errors, no execution)
-    #[value(name = "python-bytecode-compile", alias = "python-compile")]
-    PythonBytecodeCompile,
-    /// Python AST fragment filter (accepts script-like statements; rejects bare/prose top-level expressions)
-    #[value(name = "python-script-ast", alias = "python-code")]
-    PythonScriptAst,
-    /// Python static exec heuristic (compile + AST filters + no obvious undefined module-scope names; no execution)
-    #[value(name = "python-static-exec", alias = "python-would-run")]
-    PythonStaticExec,
-    /// JavaScript syntax check via Oxc (in-process Rust; no Node.js required)
+    /// Python static check: compile + AST/script filters + no obvious undefined module-scope names (no execution)
+    #[value(name = "python")]
+    Python,
+    /// JavaScript static syntax check (Oxc parser, in-process)
     #[value(name = "javascript")]
     JavaScript,
-    /// PowerShell syntax check via `pwsh` (PowerShell 7+). Uses PSParser::Tokenize.
+    /// PowerShell static syntax check (PSParser tokenization, no execution)
     Powershell,
-    /// C syntax check via `gcc -x c -fsyntax-only -` (requires gcc)
+    /// C static syntax check (`gcc -x c -fsyntax-only -`)
     C,
-    /// C++ syntax check via `g++ -x c++ -fsyntax-only -` (requires g++)
+    /// C++ static syntax check (`g++ -x c++ -fsyntax-only -`)
     #[value(name = "cpp", alias = "c++")]
     Cpp,
-    /// Rust syntax check via `rustc` on a temp file (compiled as a library crate).
+    /// Rust static syntax/type-check pass (`rustc --crate-type lib` on temp file)
     Rust,
-    /// Markdown: accepts any UTF-8 text without NUL bytes (CommonMark is permissive; use --cmd for stricter parsing).
+    /// Markdown structural check (UTF-8 text without NUL bytes; permissive by format nature)
     Markdown,
-    /// YAML syntax check via `python3` + PyYAML (`yaml.safe_load`). Requires PyYAML.
+    /// YAML static parse check (`python3` + PyYAML `safe_load`)
     Yaml,
-    /// TOML syntax check via Python (`tomllib` on 3.11+, fallback to `tomli`).
+    /// TOML static parse check (`python3` + `tomllib`/`tomli`)
     Toml,
-    /// R syntax check via `Rscript` (`parse(text=...)`). Requires R.
+    /// R static parse check (`Rscript parse(text=...)`)
     R,
-    /// Quarto document check via `quarto render --to markdown` on a temp .qmd file. Requires Quarto.
+    /// Quarto static render/parse check (`quarto render --to markdown` on temp file)
     Quarto,
-    /// JSON (RFC 8259-style) structural validation
+    /// JSON structural validity check
     Json,
-    /// A single line with no newlines/NUL bytes (simple demo parser)
+    /// Plain single-line text check (no NUL/newline)
     Line,
 }
 
@@ -118,28 +108,25 @@ fn main() -> Result<()> {
         Box::new(parse_command_spec(cmd).context("parsing --cmd")?)
     } else {
         match cli.parser {
-            BuiltinParser::Bash => Box::new(CommandParser::bash()),
-            BuiltinParser::Sh => Box::new(CommandParser::sh()),
-            BuiltinParser::PythonAst => Box::new(PythonParser),
-            BuiltinParser::PythonBytecodeCompile => Box::new(PythonCompileParser),
-            BuiltinParser::PythonScriptAst => Box::new(PythonCodeParser),
-            BuiltinParser::PythonStaticExec => Box::new(PythonWouldRunParser),
-            BuiltinParser::JavaScript => Box::new(JavaScriptParser),
-            BuiltinParser::Powershell => Box::new(CommandParser::powershell()),
-            BuiltinParser::C => Box::new(CommandParser::c()),
-            BuiltinParser::Cpp => Box::new(CommandParser::cpp()),
-            BuiltinParser::Rust => Box::new(TempFileCommandParser::rust()),
-            BuiltinParser::Markdown => Box::new(FnParser::new("markdown", |s: &str| {
+            BuiltinChecker::Bash => Box::new(CommandParser::bash()),
+            BuiltinChecker::Sh => Box::new(CommandParser::sh()),
+            BuiltinChecker::Python => Box::new(subcheck::PythonChecker),
+            BuiltinChecker::JavaScript => Box::new(JavaScriptParser),
+            BuiltinChecker::Powershell => Box::new(CommandParser::powershell()),
+            BuiltinChecker::C => Box::new(CommandParser::c()),
+            BuiltinChecker::Cpp => Box::new(CommandParser::cpp()),
+            BuiltinChecker::Rust => Box::new(TempFileCommandParser::rust()),
+            BuiltinChecker::Markdown => Box::new(FnParser::new("markdown", |s: &str| {
                 // CommonMark accepts essentially any UTF-8 text as a valid document.
                 // We only reject NUL bytes. For stricter validation, use --cmd.
                 !s.is_empty() && !s.contains('\0')
             })),
-            BuiltinParser::Yaml => Box::new(CommandParser::yaml()),
-            BuiltinParser::Toml => Box::new(CommandParser::toml()),
-            BuiltinParser::R => Box::new(CommandParser::r()),
-            BuiltinParser::Quarto => Box::new(TempFileCommandParser::quarto()),
-            BuiltinParser::Json => Box::new(FnParser::new("json", |s: &str| json_valid(s))),
-            BuiltinParser::Line => Box::new(FnParser::new("line", |s: &str| {
+            BuiltinChecker::Yaml => Box::new(CommandParser::yaml()),
+            BuiltinChecker::Toml => Box::new(CommandParser::toml()),
+            BuiltinChecker::R => Box::new(CommandParser::r()),
+            BuiltinChecker::Quarto => Box::new(TempFileCommandParser::quarto()),
+            BuiltinChecker::Json => Box::new(FnParser::new("json", |s: &str| json_valid(s))),
+            BuiltinChecker::Line => Box::new(FnParser::new("line", |s: &str| {
                 !s.is_empty() && !s.contains('\0') && !s.contains('\n')
             })),
         }

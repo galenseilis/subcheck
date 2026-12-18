@@ -17,13 +17,13 @@ format:
 
 ## `subcheck`
 
-Find **all maximal-length substrings** that successfully parse according to a parser.
+Find **all maximal-length substrings** accepted by a checker.
 
 ```{=html}
 <div id="title-badges" class="subcheck-react"></div>
 <script type="text/babel">
 function TitleBadges() {
-  const badges = ["Rust library + CLI", "Parser objects", "Parallel", "Bash · Python · Python-compile · JavaScript · R · TOML · Quarto"];
+  const badges = ["Rust library + CLI", "Checker objects", "Parallel", "Bash · Python · JavaScript · R · TOML · Quarto"];
   return (
     <div className="subcheck-badges">
       {badges.map((b) => <span className="subcheck-badge" key={b}>{b}</span>)}
@@ -62,7 +62,7 @@ flowchart LR
   M --> R[byte range + text]
 ```
 
-The parser object decides what "parseable" means. It can be:
+The checker object decides what "accepted" means. It can be:
 
 - a Rust closure,
 - a crate-backed parser, or
@@ -148,20 +148,16 @@ assert_eq!(
 );
 ```
 
-## Parser explorer
+## Checker explorer
 
 ```{=html}
 <div id="parser-explorer" class="subcheck-react"></div>
 <script type="text/babel">
 const { useState } = React;
 
-const PARSERS = [
+const CHECKERS = [
   { name: "bash", kind: "external", detail: "bash -n /dev/stdin", note: "Shell syntax check." },
-  { name: "python", kind: "Rust crate", detail: "rustpython-parser", note: "In-process; no python3 required." },
-  { name: "python-ast", kind: "Rust crate", detail: "rustpython-parser", note: "AST/grammar parse only (module mode)." },
-  { name: "python-bytecode-compile", kind: "Rust crate", detail: "RustPython compiler", note: "Exec-mode bytecode compile; catches compile/scope errors." },
-  { name: "python-script-ast", kind: "Rust crate", detail: "AST filter", note: "Rejects bare/prose top-level expressions." },
-  { name: "python-static-exec", kind: "Rust heuristic", detail: "static exec check", note: "Compile + AST + no obvious undefined module-scope names (no execution)." },
+  { name: "python", kind: "Rust crate", detail: "RustPython compile + static filters", note: "Best-effort no-execution would-run check; no Python required." },
   { name: "c/cpp", kind: "External command", detail: "gcc/g++ -fsyntax-only", note: "Syntax-checks C/C++ candidates via compiler front end." },
   { name: "javascript", kind: "Rust crate", detail: "Oxc parser", note: "In-process; no Node.js required. Scripts and ES modules." },
   { name: "powershell", kind: "external", detail: "pwsh + PSParser::Tokenize", note: "Requires PowerShell 7+." },
@@ -176,11 +172,11 @@ const PARSERS = [
 
 function ParserExplorer() {
   const [index, setIndex] = useState(1);
-  const p = PARSERS[index];
+  const p = CHECKERS[index];
   return (
     <div className="parser-explorer">
       <div className="parser-buttons">
-        {PARSERS.map((item, i) => (
+        {CHECKERS.map((item, i) => (
           <button
             key={item.name}
             className={"parser-button" + (i === index ? " active" : "")}
@@ -209,7 +205,7 @@ Scan text, a file, or stdin:
 
 ```bash
 subcheck --text 'echo hello; if then fi; echo ok' -p bash --offsets
-subcheck examples/inputs/mixed_python.txt -p python-ast --offsets
+subcheck examples/inputs/mixed_python.txt -p python --offsets
 cat input.txt | subcheck - -p json
 ```
 
@@ -239,7 +235,7 @@ subcheck --text 'a12b345c' --cmd "..." --min-len 3 --ignore-whitespace-only
 
 ## Parallelism
 
-Parse checks for different substrings are independent — embarrassingly parallel.
+Checks for different substrings are independent — embarrassingly parallel.
 
 ```rust
 find_maximal_substrings_parallel(&parser, input, 0); // 0 = all cores
@@ -250,35 +246,20 @@ find_maximal_substrings_parallel(&parser, input, 0); // 0 = all cores
 - library APIs require `Parser: Sync`
 - implemented with Rayon worker pools
 
-## Python, Python-compile, and JavaScript are Rust-backed
+## Python and JavaScript are Rust-backed
 
-The built-in `-p python-ast` parser uses `rustpython-parser` (aliases preserved: `python`, `python-compile`, `python-code`, `python-would-run`).
+The built-in `-p python` checker compiles candidates in module/exec mode with RustPython and applies conservative static filters (reject prose-like top-level expressions and obvious undefined names). It never executes code.
 
-- no `python3` process per candidate
-- works when Python is not installed
-- parses in module/exec mode
+- no `python3` process per candidate; works when Python is not installed
+- rejects compile-time errors such as module-level `return`, `break`, `continue`
 - compatible with the parallel finder
 
-`-p python-bytecode-compile` builds RustPython bytecode; `python-script-ast` and `python-static-exec` add stricter static filters (no execution).
-
-- catches compile-time errors parsing misses
-- rejects module-level `return`, `break`, `continue`
-- still in-process and parallel-friendly
-
-The built-in `-p javascript` parser uses Oxc.
+The built-in `-p javascript` checker uses Oxc.
 
 - no `node` process per candidate
-- accepts classic scripts and ES modules
-- rejects JavaScript syntax errors
-- JSX and TypeScript are not enabled
+- accepts scripts and ES modules; JSX/TypeScript are not enabled
 
-If you need a specific installed interpreter:
-
-```rust
-let python = CommandParser::python_external();
-```
-
-or use `--cmd` with your own validation command.
+For validation by a specific installed interpreter, use `--cmd` or `CommandParser`.
 
 ## Examples and tests
 
@@ -287,7 +268,6 @@ or use `--cmd` with your own validation command.
 
 cargo run --example custom_parser
 cargo run --example python_parser
-cargo run --example python_compile_parser
 cargo run --example javascript_parser
 cargo run --example command_parser
 cargo run --example config
@@ -297,7 +277,7 @@ cargo test
 
 Examples include mixed valid/invalid inputs for:
 
-- Bash, Python, Python-compile, JavaScript, Rust, JSON, Markdown
+- Bash, Python, JavaScript, Rust, JSON, Markdown
 - YAML, TOML, R, Quarto
 
 ## Build this deck

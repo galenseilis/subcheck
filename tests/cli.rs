@@ -112,39 +112,24 @@ fn cli_bash_parser_smoke() {
 }
 
 #[test]
-fn cli_python_parser_works_without_python_on_path() {
+fn cli_python_checker_works_without_python_on_path() {
     let mut cmd = bin();
-    let out = cmd
-        .args([
-            "--text",
-            "x = 1\nprint(x)\n",
-            "-p",
-            "python-ast",
-            "--offsets",
-        ])
+    let valid = cmd
+        .args(["--text", "x = 1\nprint(x)\n", "-p", "python", "--offsets"])
         .env("PATH", "")
         .output()
         .expect("run binary");
     assert!(
-        out.status.success(),
+        valid.status.success(),
         "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&valid.stderr)
     );
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = String::from_utf8(valid.stdout).unwrap();
     assert!(stdout.contains("x = 1\\nprint(x)\\n"));
-}
 
-#[test]
-fn cli_python_compile_parser_works_without_python_on_path() {
     let mut cmd = bin();
     let invalid = cmd
-        .args([
-            "--text",
-            "return 1\n",
-            "-p",
-            "python-bytecode-compile",
-            "--offsets",
-        ])
+        .args(["--text", "return 1\n", "-p", "python", "--offsets"])
         .env("PATH", "")
         .output()
         .expect("run binary");
@@ -156,25 +141,20 @@ fn cli_python_compile_parser_works_without_python_on_path() {
     let stdout = String::from_utf8(invalid.stdout).unwrap();
     assert!(!stdout.contains("return 1\\n"));
 
+    // prose-like identifier should not be accepted as runnable code
     let mut cmd = bin();
-    let valid = cmd
-        .args([
-            "--text",
-            "x = 1\nprint(x)\n",
-            "-p",
-            "python-bytecode-compile",
-            "--offsets",
-        ])
+    let prose = cmd
+        .args(["--text", "that\npython\n", "-p", "python", "--offsets"])
         .env("PATH", "")
         .output()
         .expect("run binary");
     assert!(
-        valid.status.success(),
+        prose.status.success(),
         "stderr: {}",
-        String::from_utf8_lossy(&valid.stderr)
+        String::from_utf8_lossy(&prose.stderr)
     );
-    let stdout = String::from_utf8(valid.stdout).unwrap();
-    assert!(stdout.contains("x = 1\\nprint(x)\\n"));
+    let stdout = String::from_utf8(prose.stdout).unwrap();
+    assert!(stdout.trim().is_empty());
 }
 
 #[test]
