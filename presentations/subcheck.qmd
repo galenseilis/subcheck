@@ -1,7 +1,7 @@
 ---
-title: "subparse"
+title: "subcheck"
 subtitle: "Maximal parseable substrings, from Rust"
-author: "subparse contributors"
+author: "subcheck contributors"
 date: "2026-12-17"
 format:
   revealjs:
@@ -11,22 +11,22 @@ format:
     width: 1280
     height: 720
     code-line-numbers: true
-    footer: "subparse · Quarto + React.js"
+    footer: "subcheck · Quarto + React.js"
     include-in-header: react-setup.html
 ---
 
-## `subparse`
+## `subcheck`
 
 Find **all maximal-length substrings** that successfully parse according to a parser.
 
 ```{=html}
-<div id="title-badges" class="subparse-react"></div>
+<div id="title-badges" class="subcheck-react"></div>
 <script type="text/babel">
 function TitleBadges() {
-  const badges = ["Rust library + CLI", "Parser objects", "Parallel", "Bash · Python · R · TOML · Quarto"];
+  const badges = ["Rust library + CLI", "Parser objects", "Parallel", "Bash · Python · Python-compile · JavaScript · R · TOML · Quarto"];
   return (
-    <div className="subparse-badges">
-      {badges.map((b) => <span className="subparse-badge" key={b}>{b}</span>)}
+    <div className="subcheck-badges">
+      {badges.map((b) => <span className="subcheck-badge" key={b}>{b}</span>)}
     </div>
   );
 }
@@ -50,7 +50,7 @@ echo "end"
 - `echo "end"` is valid shell
 - the invalid `if then fi` region breaks the full document
 
-`subparse` finds those fragments automatically.
+`subcheck` finds those fragments automatically.
 
 ## Mental model
 
@@ -76,7 +76,7 @@ A match is returned when:
 2. no larger accepted substring contains it.
 
 ```{=html}
-<div id="maximality-demo" class="subparse-react"></div>
+<div id="maximality-demo" class="subcheck-react"></div>
 <script type="text/babel">
 const { useState } = React;
 
@@ -134,7 +134,7 @@ A `Match` contains the text and its byte range in the original input.
 ## A custom parser in Rust
 
 ```rust
-use subparse::{find_maximal_substrings, FnParser};
+use subcheck::{find_maximal_substrings, FnParser};
 
 let digits = FnParser::new("digits", |s: &str| {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
@@ -151,13 +151,15 @@ assert_eq!(
 ## Parser explorer
 
 ```{=html}
-<div id="parser-explorer" class="subparse-react"></div>
+<div id="parser-explorer" class="subcheck-react"></div>
 <script type="text/babel">
 const { useState } = React;
 
 const PARSERS = [
   { name: "bash", kind: "external", detail: "bash -n /dev/stdin", note: "Shell syntax check." },
   { name: "python", kind: "Rust crate", detail: "rustpython-parser", note: "In-process; no python3 required." },
+  { name: "python-compile", kind: "Rust crate", detail: "RustPython compiler", note: "Builds bytecode in exec mode; rejects module-level return/break." },
+  { name: "javascript", kind: "Rust crate", detail: "Oxc parser", note: "In-process; no Node.js required. Scripts and ES modules." },
   { name: "powershell", kind: "external", detail: "pwsh + PSParser::Tokenize", note: "Requires PowerShell 7+." },
   { name: "rust", kind: "temp file", detail: "rustc --crate-type lib", note: "Checks a snippet as a library crate." },
   { name: "markdown", kind: "built-in", detail: "non-empty, no NUL bytes", note: "Permissive by design." },
@@ -202,15 +204,15 @@ ReactDOM.createRoot(document.getElementById("parser-explorer")).render(<ParserEx
 Scan text, a file, or stdin:
 
 ```bash
-subparse --text 'echo hello; if then fi; echo ok' -p bash --offsets
-subparse examples/inputs/mixed_python.txt -p python --offsets
-cat input.txt | subparse - -p json
+subcheck --text 'echo hello; if then fi; echo ok' -p bash --offsets
+subcheck examples/inputs/mixed_python.txt -p python --offsets
+cat input.txt | subcheck - -p json
 ```
 
 Custom parser via `--cmd` (candidate is passed on stdin; exit 0 means parses):
 
 ```bash
-subparse --text 'a12b345c' \
+subcheck --text 'a12b345c' \
   --cmd "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s.isdigit() and s!=\"\" else 1)'" \
   --offsets
 ```
@@ -219,16 +221,16 @@ subparse --text 'a12b345c' \
 
 ```bash
 # Text: one match per line
-subparse --text '{"a":1} xx [2]' -p json
+subcheck --text '{"a":1} xx [2]' -p json
 
 # Byte offsets: start:end:escaped-text
-subparse --text '{"a":1} xx [2]' -p json --offsets
+subcheck --text '{"a":1} xx [2]' -p json --offsets
 
 # JSON
-subparse --text '{"a":1} xx [2]' -p json -f json
+subcheck --text '{"a":1} xx [2]' -p json -f json
 
 # Filtering
-subparse --text 'a12b345c' --cmd "..." --min-len 3 --ignore-whitespace-only
+subcheck --text 'a12b345c' --cmd "..." --min-len 3 --ignore-whitespace-only
 ```
 
 ## Parallelism
@@ -244,7 +246,7 @@ find_maximal_substrings_parallel(&parser, input, 0); // 0 = all cores
 - library APIs require `Parser: Sync`
 - implemented with Rayon worker pools
 
-## Python is now Rust-backed
+## Python, Python-compile, and JavaScript are Rust-backed
 
 The built-in `-p python` parser uses `rustpython-parser`.
 
@@ -253,13 +255,26 @@ The built-in `-p python` parser uses `rustpython-parser`.
 - parses in module/exec mode
 - compatible with the parallel finder
 
-If you need a specific installed Python interpreter:
+`-p python-compile` additionally builds RustPython bytecode.
+
+- catches compile-time errors parsing misses
+- rejects module-level `return`, `break`, `continue`
+- still in-process and parallel-friendly
+
+The built-in `-p javascript` parser uses Oxc.
+
+- no `node` process per candidate
+- accepts classic scripts and ES modules
+- rejects JavaScript syntax errors
+- JSX and TypeScript are not enabled
+
+If you need a specific installed interpreter:
 
 ```rust
-let p = CommandParser::python_external();
+let python = CommandParser::python_external();
 ```
 
-or use `--cmd "python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'"`.
+or use `--cmd` with your own validation command.
 
 ## Examples and tests
 
@@ -268,6 +283,8 @@ or use `--cmd "python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'"`.
 
 cargo run --example custom_parser
 cargo run --example python_parser
+cargo run --example python_compile_parser
+cargo run --example javascript_parser
 cargo run --example command_parser
 cargo run --example config
 
@@ -276,7 +293,7 @@ cargo test
 
 Examples include mixed valid/invalid inputs for:
 
-- Bash, Python, Rust, JSON, Markdown
+- Bash, Python, Python-compile, JavaScript, Rust, JSON, Markdown
 - YAML, TOML, R, Quarto
 
 ## Build this deck
@@ -284,16 +301,16 @@ Examples include mixed valid/invalid inputs for:
 From the repository root:
 
 ```bash
-quarto preview presentations/subparse.qmd
-quarto render presentations/subparse.qmd
+quarto preview presentations/subcheck.qmd
+quarto render presentations/subcheck.qmd
 ```
 
 The React components are loaded from CDNs via `react-setup.html`, so the rendered HTML needs network access to display them.
 
 ## Takeaways
 
-- A parser object defines validity; `subparse` handles maximal substring discovery.
+- A parser object defines validity; `subcheck` handles maximal substring discovery.
 - Works from Rust or the CLI, with text/file/stdin input.
 - Built-in support for many formats plus arbitrary external commands.
-- Parallel by default; Python checks are now in-process Rust.
+- Parallel by default; Python, Python-compile, and JavaScript checks are in-process Rust.
 - See `README.md`, `examples/`, and `tests/` for details.

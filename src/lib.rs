@@ -1,8 +1,8 @@
-//! `subparse` finds maximal-length substrings that parse according to a given parser.
+//! `subcheck` finds maximal-length substrings that parse according to a given parser.
 //!
 //! The crate provides:
 //! - a small [`Parser`] trait for plugging in any syntax/validation logic,
-//! - built-in parser adapters ([`FnParser`], [`PythonParser`], [`CommandParser`], [`TempFileCommandParser`], [`MarkdownParser`]),
+//! - built-in parser adapters ([`FnParser`], [`PythonParser`], [`PythonCompileParser`], [`PythonCodeParser`], [`PythonWouldRunParser`], [`JavaScriptParser`], [`CommandParser`], [`TempFileCommandParser`], [`MarkdownParser`]),
 //! - a finder that returns maximal parseable substrings ([`find_maximal_substrings`]).
 //!
 //! ## What "maximal" means
@@ -14,7 +14,7 @@
 //! ## Example
 //!
 //! ```rust
-//! use subparse::{find_maximal_substrings, FnParser};
+//! use subcheck::{find_maximal_substrings, FnParser};
 //!
 //! let digits = FnParser::new("digits", |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
 //! let matches = find_maximal_substrings(&digits, "a12b345c");
@@ -29,7 +29,7 @@
 //! stdin and is considered to accept it on exit code 0.
 //!
 //! ```no_run
-//! use subparse::{find_maximal_substrings, CommandParser};
+//! use subcheck::{find_maximal_substrings, CommandParser};
 //!
 //! let bash = CommandParser::bash(); // bash -n /dev/stdin
 //! let matches = find_maximal_substrings(&bash, "echo hi; if then fi; echo ok");
@@ -45,7 +45,11 @@
 //! out to a compiler), keep inputs small or use a parser that caches results.
 
 use anyhow::{Context, Result, bail};
+use oxc_allocator::Allocator;
+use oxc_parser::Parser as OxcParser;
+use oxc_span::SourceType;
 use rayon::prelude::*;
+use rustpython_compiler::{CompileOpts, Mode as CompileMode, compile};
 use rustpython_parser::{Mode, parse};
 use std::fmt;
 use std::ops::Range;
@@ -108,7 +112,7 @@ pub trait Parser {
 /// # Example
 ///
 /// ```rust
-/// use subparse::{FnParser, Parser};
+/// use subcheck::{FnParser, Parser};
 ///
 /// let p = FnParser::new("digits", |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
 /// assert!(p.parse("123"));
@@ -132,7 +136,7 @@ where
 /// # Example
 ///
 /// ```rust
-/// use subparse::{Parser, PythonParser};
+/// use subcheck::{Parser, PythonParser};
 ///
 /// let p = PythonParser;
 /// assert!(p.parse("x = 1\n"));
@@ -143,11 +147,713 @@ pub struct PythonParser;
 
 impl Parser for PythonParser {
     fn parse(&self, input: &str) -> bool {
-        parse(input, Mode::Module, "<subparse>").is_ok()
+        parse(input, Mode::Module, "<subcheck>").is_ok()
     }
 
     fn name(&self) -> &str {
-        "python"
+        "python-ast"
+    }
+}
+
+/// A Python compile-check parser implemented in pure Rust via RustPython.
+///
+/// Unlike [`PythonParser`], which only checks grammar, this parser builds a bytecode
+/// code object in `exec` mode. That catches compile-time errors that parsing alone
+/// misses, such as a `return` outside a function or `break` outside a loop.
+///
+/// It runs in-process and is `Sync`, so it works with the parallel finder. The grammar
+/// and compile checks follow RustPython, not a specific CPython release; use
+/// [`CommandParser::python_compile`] if you need CPython's exact `compile()` behavior.
+///
+/// # Example
+///
+/// ```rust
+/// use subcheck::{Parser, PythonCompileParser};
+///
+/// let p = PythonCompileParser;
+/// assert!(p.parse("x = 1\n"));
+/// assert!(!p.parse("return 1\n"));
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PythonCompileParser;
+
+impl Parser for PythonCompileParser {
+    fn parse(&self, input: &str) -> bool {
+        compile(
+            input,
+            CompileMode::Exec,
+            "<subcheck>".to_string(),
+            CompileOpts::default(),
+        )
+        .is_ok()
+    }
+
+    fn name(&self) -> &str {
+        "python-bytecode-compile"
+    }
+}
+
+/// A stricter Python "code" parser for extracting script-like Python fragments.
+///
+/// This is more rigid than [`PythonCompileParser`]: it requires the input to parse as
+/// a Python module and rejects inputs that are empty/comments-only or consist only of
+/// top-level bare expression statements that look accidental in prose (e.g. Name,
+/// Constant, Compare, BoolOp, BinOp, UnaryOp, Attribute, Subscript, Lambda, etc.).
+///
+/// Top-level executable/declarative statements are accepted (`import`, `def`, `class`,
+/// assignments, control flow, `print(...)` calls, etc.).
+///
+/// Use this when scanning mixed prose/markdown for Python code; use
+/// [`PythonCompileParser`] when you want CPython/RustPython compile-acceptance.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PythonCodeParser;
+
+impl Parser for PythonCodeParser {
+    fn parse(&self, input: &str) -> bool {
+        let Ok(ast) = parse(input, Mode::Module, "<subcheck>") else {
+            return false;
+        };
+        let rustpython_parser::ast::Mod::Module(module) = ast else {
+            return false;
+        };
+        if module.body.is_empty() {
+            return false;
+        }
+
+        let mut has_meaningful = false;
+        for stmt in &module.body {
+            use rustpython_parser::ast::Stmt;
+            match stmt {
+                Stmt::Expr(expr_stmt) => {
+                    if is_meaningful_python_expr(&expr_stmt.value) {
+                        has_meaningful = true;
+                    } else if is_disallowed_top_level_python_expr(&expr_stmt.value) {
+                        // Bare/prose-like top-level expression (e.g. `python`, `that`, comparisons).
+                        return false;
+                    }
+                    // else neutral expression (string constant/docstring-like) is allowed.
+                }
+                Stmt::Pass(_) => return false,
+                _ => {
+                    has_meaningful = true;
+                }
+            }
+        }
+        has_meaningful
+    }
+
+    fn name(&self) -> &str {
+        "python-script-ast"
+    }
+}
+
+fn is_meaningful_python_expr(expr: &rustpython_parser::ast::Expr) -> bool {
+    use rustpython_parser::ast::Expr;
+    matches!(
+        expr,
+        Expr::Call(_) | Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) | Expr::NamedExpr(_)
+    )
+}
+
+fn is_disallowed_top_level_python_expr(expr: &rustpython_parser::ast::Expr) -> bool {
+    // Reject prose-like/bare expressions as standalone top-level statements.
+    // Allow docstring-like string constants as neutral, and executable expressions as meaningful.
+    use rustpython_parser::ast::{Constant, Expr};
+    if is_meaningful_python_expr(expr) {
+        return false;
+    }
+    match expr {
+        Expr::Constant(c) => !matches!(c.value, Constant::Str(_) | Constant::Bytes(_)),
+        // Joined strings can appear as docstrings in some forms; treat as neutral.
+        Expr::JoinedStr(_) => false,
+        _ => true,
+    }
+}
+
+/// A very strict Python parser meant for "would likely run" code extraction.
+///
+/// Static/no-exec checks:
+/// - compiles as Python `exec` (RustPython compiler)
+/// - parses as a non-empty module
+/// - rejects prose-like top-level expression statements (only allows call/await/yield/yield-from/named expr)
+/// - rejects modules that reference obviously undefined names at module scope
+///   (best-effort heuristic; common builtins are allowed)
+///
+/// This is intentionally conservative/heuristic: it cannot prove runtime success,
+/// but it filters common false positives from `python`/`python-compile` (e.g. `that`, `python`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PythonWouldRunParser;
+
+impl Parser for PythonWouldRunParser {
+    fn parse(&self, input: &str) -> bool {
+        if compile(
+            input,
+            CompileMode::Exec,
+            "<subcheck>".to_string(),
+            CompileOpts::default(),
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let Ok(ast) = parse(input, Mode::Module, "<subcheck>") else {
+            return false;
+        };
+        let rustpython_parser::ast::Mod::Module(module) = ast else {
+            return false;
+        };
+        if module.body.is_empty() {
+            return false;
+        }
+
+        let mut has_meaningful = false;
+        for stmt in &module.body {
+            if !is_runnable_python_stmt(stmt) {
+                if matches!(stmt, rustpython_parser::ast::Stmt::Pass(_)) {
+                    continue;
+                }
+                return false;
+            }
+            if !matches!(stmt, rustpython_parser::ast::Stmt::Pass(_)) {
+                has_meaningful = true;
+            }
+        }
+        if !has_meaningful {
+            return false;
+        }
+
+        // Undefined-name heuristic (module-scope, best-effort).
+        use std::collections::HashSet;
+        let mut defined: HashSet<String> = [
+            "print",
+            "len",
+            "range",
+            "list",
+            "dict",
+            "set",
+            "tuple",
+            "int",
+            "float",
+            "str",
+            "bool",
+            "bytes",
+            "bytearray",
+            "object",
+            "type",
+            "super",
+            "isinstance",
+            "issubclass",
+            "enumerate",
+            "zip",
+            "map",
+            "filter",
+            "sorted",
+            "reversed",
+            "sum",
+            "min",
+            "max",
+            "abs",
+            "round",
+            "any",
+            "all",
+            "open",
+            "input",
+            "iter",
+            "next",
+            "repr",
+            "format",
+            "id",
+            "hash",
+            "getattr",
+            "setattr",
+            "hasattr",
+            "delattr",
+            "vars",
+            "dir",
+            "globals",
+            "locals",
+            "callable",
+            "property",
+            "staticmethod",
+            "classmethod",
+            "Exception",
+            "BaseException",
+            "ValueError",
+            "TypeError",
+            "RuntimeError",
+            "KeyError",
+            "IndexError",
+            "NameError",
+            "AssertionError",
+            "AttributeError",
+            "ImportError",
+            "OSError",
+            "IOError",
+            "FileNotFoundError",
+            "StopIteration",
+            "NotImplementedError",
+            "ZeroDivisionError",
+            "True",
+            "False",
+            "None",
+            "__name__",
+            "__file__",
+            "__package__",
+            "__debug__",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        for stmt in &module.body {
+            collect_defined_names_top_level(stmt, &mut defined);
+        }
+        // also treat function args as defined when scanning inside function bodies by collecting loads there
+        // against a per-scope set; for simplicity we only enforce undefined-name check at module level
+        // for module-level statements/expressions.
+        let mut loaded: HashSet<String> = HashSet::new();
+        for stmt in &module.body {
+            collect_module_loaded_names_stmt(stmt, &mut loaded);
+        }
+        loaded.into_iter().all(|n| defined.contains(&n))
+    }
+
+    fn name(&self) -> &str {
+        "python-static-exec"
+    }
+}
+
+fn is_runnable_python_stmt(stmt: &rustpython_parser::ast::Stmt) -> bool {
+    use rustpython_parser::ast::{Expr, Stmt};
+    match stmt {
+        Stmt::Expr(expr_stmt) => matches!(
+            &*expr_stmt.value,
+            Expr::Call(_)
+                | Expr::Await(_)
+                | Expr::Yield(_)
+                | Expr::YieldFrom(_)
+                | Expr::NamedExpr(_)
+        ),
+        Stmt::Pass(_) => true, // allowed but module can't be pass-only
+        _ => true,
+    }
+}
+
+fn collect_defined_names_top_level(
+    stmt: &rustpython_parser::ast::Stmt,
+    out: &mut std::collections::HashSet<String>,
+) {
+    use rustpython_parser::ast::Stmt;
+    match stmt {
+        Stmt::FunctionDef(f) => {
+            out.insert(f.name.to_string());
+        }
+        Stmt::AsyncFunctionDef(f) => {
+            out.insert(f.name.to_string());
+        }
+        Stmt::ClassDef(c) => {
+            out.insert(c.name.to_string());
+        }
+        Stmt::Import(i) => {
+            for alias in &i.names {
+                let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                let base = name.split('.').next().unwrap_or(name.as_ref());
+                out.insert(base.to_string());
+            }
+        }
+        Stmt::ImportFrom(i) => {
+            for alias in &i.names {
+                if alias.name.as_str() == "*" {
+                    continue;
+                }
+                let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                out.insert(name.to_string());
+            }
+        }
+        Stmt::Assign(a) => {
+            for t in &a.targets {
+                collect_assigned_target_names(t, out);
+            }
+        }
+        Stmt::AnnAssign(a) => collect_assigned_target_names(&a.target, out),
+        Stmt::AugAssign(a) => collect_assigned_target_names(&a.target, out),
+        Stmt::For(f) => collect_assigned_target_names(&f.target, out),
+        Stmt::AsyncFor(f) => collect_assigned_target_names(&f.target, out),
+        Stmt::With(w) => {
+            for item in &w.items {
+                if let Some(v) = &item.optional_vars {
+                    collect_assigned_target_names(v, out);
+                }
+            }
+        }
+        Stmt::AsyncWith(w) => {
+            for item in &w.items {
+                if let Some(v) = &item.optional_vars {
+                    collect_assigned_target_names(v, out);
+                }
+            }
+        }
+        Stmt::Try(t) => {
+            for h in &t.handlers {
+                let rustpython_parser::ast::ExceptHandler::ExceptHandler(h) = h;
+                if let Some(name) = &h.name {
+                    out.insert(name.to_string());
+                }
+            }
+        }
+        Stmt::TryStar(t) => {
+            for h in &t.handlers {
+                let rustpython_parser::ast::ExceptHandler::ExceptHandler(h) = h;
+                if let Some(name) = &h.name {
+                    out.insert(name.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_assigned_target_names(
+    expr: &rustpython_parser::ast::Expr,
+    out: &mut std::collections::HashSet<String>,
+) {
+    use rustpython_parser::ast::Expr;
+    match expr {
+        Expr::Name(n) => {
+            out.insert(n.id.to_string());
+        }
+        Expr::Tuple(t) => {
+            for e in &t.elts {
+                collect_assigned_target_names(e, out);
+            }
+        }
+        Expr::List(l) => {
+            for e in &l.elts {
+                collect_assigned_target_names(e, out);
+            }
+        }
+        Expr::Starred(s) => collect_assigned_target_names(&s.value, out),
+        _ => {}
+    }
+}
+
+// Best-effort: collect loaded names from module-level executable statements/expressions.
+// We intentionally do NOT recurse into function/class bodies (they have their own scopes/params).
+fn collect_module_loaded_names_stmt(
+    stmt: &rustpython_parser::ast::Stmt,
+    out: &mut std::collections::HashSet<String>,
+) {
+    use rustpython_parser::ast::{Expr, Stmt};
+    fn walk_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
+        match e {
+            Expr::Name(n) => {
+                if matches!(n.ctx, rustpython_parser::ast::ExprContext::Load) {
+                    out.insert(n.id.to_string());
+                }
+            }
+            Expr::Call(c) => {
+                walk_expr(&c.func, out);
+                for a in &c.args {
+                    walk_expr(a, out);
+                }
+                for k in &c.keywords {
+                    walk_expr(&k.value, out);
+                }
+            }
+            Expr::Attribute(a) => walk_expr(&a.value, out),
+            Expr::Subscript(s) => {
+                walk_expr(&s.value, out);
+                walk_expr(&s.slice, out);
+            }
+            Expr::BinOp(b) => {
+                walk_expr(&b.left, out);
+                walk_expr(&b.right, out);
+            }
+            Expr::UnaryOp(u) => walk_expr(&u.operand, out),
+            Expr::BoolOp(b) => {
+                for v in &b.values {
+                    walk_expr(v, out);
+                }
+            }
+            Expr::Compare(c) => {
+                walk_expr(&c.left, out);
+                for v in &c.comparators {
+                    walk_expr(v, out);
+                }
+            }
+            Expr::IfExp(i) => {
+                walk_expr(&i.test, out);
+                walk_expr(&i.body, out);
+                walk_expr(&i.orelse, out);
+            }
+            Expr::Dict(d) => {
+                for k in d.keys.iter().flatten() {
+                    walk_expr(k, out);
+                }
+                for v in &d.values {
+                    walk_expr(v, out);
+                }
+            }
+            Expr::Set(s) => {
+                for v in &s.elts {
+                    walk_expr(v, out);
+                }
+            }
+            Expr::List(l) => {
+                for v in &l.elts {
+                    walk_expr(v, out);
+                }
+            }
+            Expr::Tuple(t) => {
+                for v in &t.elts {
+                    walk_expr(v, out);
+                }
+            }
+            Expr::Starred(s) => walk_expr(&s.value, out),
+            Expr::Slice(s) => {
+                if let Some(v) = &s.lower {
+                    walk_expr(v, out);
+                }
+                if let Some(v) = &s.upper {
+                    walk_expr(v, out);
+                }
+                if let Some(v) = &s.step {
+                    walk_expr(v, out);
+                }
+            }
+            Expr::Await(a) => walk_expr(&a.value, out),
+            Expr::Yield(y) => {
+                if let Some(v) = &y.value {
+                    walk_expr(v, out);
+                }
+            }
+            Expr::YieldFrom(y) => walk_expr(&y.value, out),
+            Expr::NamedExpr(n) => walk_expr(&n.value, out),
+            Expr::ListComp(c) => {
+                walk_expr(&c.elt, out);
+                for g in &c.generators {
+                    walk_expr(&g.iter, out);
+                    for i in &g.ifs {
+                        walk_expr(i, out);
+                    }
+                }
+            }
+            Expr::SetComp(c) => {
+                walk_expr(&c.elt, out);
+                for g in &c.generators {
+                    walk_expr(&g.iter, out);
+                    for i in &g.ifs {
+                        walk_expr(i, out);
+                    }
+                }
+            }
+            Expr::DictComp(c) => {
+                walk_expr(&c.key, out);
+                walk_expr(&c.value, out);
+                for g in &c.generators {
+                    walk_expr(&g.iter, out);
+                    for i in &g.ifs {
+                        walk_expr(i, out);
+                    }
+                }
+            }
+            Expr::GeneratorExp(c) => {
+                walk_expr(&c.elt, out);
+                for g in &c.generators {
+                    walk_expr(&g.iter, out);
+                    for i in &g.ifs {
+                        walk_expr(i, out);
+                    }
+                }
+            }
+            Expr::Lambda(l) => walk_expr(&l.body, out),
+            Expr::FormattedValue(f) => walk_expr(&f.value, out),
+            Expr::JoinedStr(_) | Expr::Constant(_) => {}
+        }
+    }
+    fn walk_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
+        match s {
+            Stmt::Expr(e) => walk_expr(&e.value, out),
+            Stmt::Return(r) => {
+                if let Some(v) = &r.value {
+                    walk_expr(v, out);
+                }
+            }
+            Stmt::Assign(a) => walk_expr(&a.value, out),
+            Stmt::AnnAssign(a) => {
+                if let Some(v) = &a.value {
+                    walk_expr(v, out);
+                }
+                walk_expr(a.annotation.as_ref(), out);
+            }
+            Stmt::AugAssign(a) => walk_expr(&a.value, out),
+            Stmt::For(f) => {
+                walk_expr(&f.iter, out);
+                for b in &f.body {
+                    walk_stmt(b, out);
+                }
+                for b in &f.orelse {
+                    walk_stmt(b, out);
+                }
+            }
+            Stmt::AsyncFor(f) => {
+                walk_expr(&f.iter, out);
+                for b in &f.body {
+                    walk_stmt(b, out);
+                }
+                for b in &f.orelse {
+                    walk_stmt(b, out);
+                }
+            }
+            Stmt::While(w) => {
+                walk_expr(&w.test, out);
+                for b in &w.body {
+                    walk_stmt(b, out);
+                }
+                for b in &w.orelse {
+                    walk_stmt(b, out);
+                }
+            }
+            Stmt::If(i) => {
+                walk_expr(&i.test, out);
+                for b in &i.body {
+                    walk_stmt(b, out);
+                }
+                for b in &i.orelse {
+                    walk_stmt(b, out);
+                }
+            }
+            Stmt::With(w) => {
+                for item in &w.items {
+                    walk_expr(&item.context_expr, out);
+                }
+                for b in &w.body {
+                    walk_stmt(b, out);
+                }
+            }
+            Stmt::AsyncWith(w) => {
+                for item in &w.items {
+                    walk_expr(&item.context_expr, out);
+                }
+                for b in &w.body {
+                    walk_stmt(b, out);
+                }
+            }
+            Stmt::Raise(r) => {
+                if let Some(e) = &r.exc {
+                    walk_expr(e, out);
+                }
+                if let Some(c) = &r.cause {
+                    walk_expr(c, out);
+                }
+            }
+            Stmt::Try(t) => {
+                for b in &t.body {
+                    walk_stmt(b, out);
+                }
+                for h in &t.handlers {
+                    let rustpython_parser::ast::ExceptHandler::ExceptHandler(h) = h;
+                    if let Some(ty) = &h.type_ {
+                        walk_expr(ty, out);
+                    }
+                    for b in &h.body {
+                        walk_stmt(b, out);
+                    }
+                }
+                for b in &t.orelse {
+                    walk_stmt(b, out);
+                }
+                for b in &t.finalbody {
+                    walk_stmt(b, out);
+                }
+            }
+            Stmt::TryStar(t) => {
+                for b in &t.body {
+                    walk_stmt(b, out);
+                }
+                for h in &t.handlers {
+                    let rustpython_parser::ast::ExceptHandler::ExceptHandler(h) = h;
+                    if let Some(ty) = &h.type_ {
+                        walk_expr(ty, out);
+                    }
+                    for b in &h.body {
+                        walk_stmt(b, out);
+                    }
+                }
+                for b in &t.orelse {
+                    walk_stmt(b, out);
+                }
+                for b in &t.finalbody {
+                    walk_stmt(b, out);
+                }
+            }
+            Stmt::Assert(a) => {
+                walk_expr(&a.test, out);
+                if let Some(m) = &a.msg {
+                    walk_expr(m, out);
+                }
+            }
+            Stmt::Match(m) => {
+                walk_expr(&m.subject, out);
+                for case in &m.cases {
+                    if let Some(g) = &case.guard {
+                        walk_expr(g, out);
+                    }
+                    for b in &case.body {
+                        walk_stmt(b, out);
+                    }
+                }
+            }
+            // Do not inspect function/class bodies for module-scope undefined names.
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
+            Stmt::Delete(d) => {
+                for t in &d.targets {
+                    walk_expr(t, out);
+                }
+            }
+            Stmt::TypeAlias(t) => walk_expr(&t.value, out),
+            Stmt::Import(_)
+            | Stmt::ImportFrom(_)
+            | Stmt::Global(_)
+            | Stmt::Nonlocal(_)
+            | Stmt::Pass(_)
+            | Stmt::Break(_)
+            | Stmt::Continue(_) => {}
+        }
+    }
+    walk_stmt(stmt, out);
+}
+
+/// A JavaScript syntax parser implemented in pure Rust via the Oxc parser.
+///
+/// This parser runs in-process, is `Sync`, and does not spawn Node.js or any other
+/// external tool. Source is parsed as unambiguous JavaScript, so both classic scripts
+/// and ES modules are accepted. Syntax errors make a candidate fail validation;
+/// JSX/TypeScript syntax is not enabled.
+///
+/// # Example
+///
+/// ```rust
+/// use subcheck::{JavaScriptParser, Parser};
+///
+/// let p = JavaScriptParser;
+/// assert!(p.parse("const answer = 42;\n"));
+/// assert!(p.parse("import x from 'x';\n"));
+/// assert!(!p.parse("const = ;\n"));
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JavaScriptParser;
+
+impl Parser for JavaScriptParser {
+    fn parse(&self, input: &str) -> bool {
+        let allocator = Allocator::new();
+        let source_type = SourceType::unambiguous();
+        let result = OxcParser::new(&allocator, input, source_type).parse();
+        result.diagnostics.is_empty()
+    }
+
+    fn name(&self) -> &str {
+        "javascript"
     }
 }
 
@@ -204,7 +910,7 @@ where
 /// # Example
 ///
 /// ```no_run
-/// use subparse::{CommandParser, Parser};
+/// use subcheck::{CommandParser, Parser};
 ///
 /// let p = CommandParser::bash();
 /// assert!(p.parse("echo hi\n"));
@@ -253,6 +959,21 @@ impl CommandParser {
             vec![
                 "-c".into(),
                 "import ast,sys; ast.parse(sys.stdin.read())".into(),
+            ],
+        )
+    }
+
+    /// Python compile check by spawning `python3` and calling `compile(..., "exec")`.
+    ///
+    /// This uses the installed CPython interpreter, so it matches that interpreter's
+    /// compile-time rules exactly. It is slower than the in-process
+    /// [`PythonCompileParser`] and requires `python3` on `PATH`.
+    pub fn python_compile() -> Self {
+        Self::new(
+            "python3",
+            vec![
+                "-c".into(),
+                "import sys; compile(sys.stdin.read(), '<subcheck>', 'exec')".into(),
             ],
         )
     }
@@ -322,6 +1043,31 @@ impl CommandParser {
         )
     }
 
+    /// C syntax check via `gcc` (reads stdin as C).
+    ///
+    /// Requires `gcc` on `PATH`.
+    pub fn c() -> Self {
+        Self::new(
+            "gcc",
+            vec!["-x".into(), "c".into(), "-fsyntax-only".into(), "-".into()],
+        )
+    }
+
+    /// C++ syntax check via `g++` (reads stdin as C++).
+    ///
+    /// Requires `g++` on `PATH`.
+    pub fn cpp() -> Self {
+        Self::new(
+            "g++",
+            vec![
+                "-x".into(),
+                "c++".into(),
+                "-fsyntax-only".into(),
+                "-".into(),
+            ],
+        )
+    }
+
     /// The program name passed to [`Command::new`].
     pub fn program(&self) -> &str {
         &self.program
@@ -348,12 +1094,9 @@ impl Parser for CommandParser {
 
         if let Some(mut stdin) = child.stdin.take() {
             use std::io::Write;
-            // If writing fails (e.g. command exits early), treat as parse failure.
-            if stdin.write_all(input.as_bytes()).is_err() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
+            // Ignore write errors (e.g. command exits early / closes stdin). The exit
+            // status is the parse verdict.
+            let _ = stdin.write_all(input.as_bytes());
         }
 
         match child.wait() {
@@ -376,7 +1119,7 @@ impl Parser for CommandParser {
 /// # Example
 ///
 /// ```no_run
-/// use subparse::{Parser, TempFileCommandParser};
+/// use subcheck::{Parser, TempFileCommandParser};
 ///
 /// let rust = TempFileCommandParser::rust();
 /// assert!(rust.parse("pub fn hello() -> i32 { 1 }\n"));
@@ -421,8 +1164,8 @@ impl TempFileCommandParser {
                 "-c".into(),
                 // Compile the temp file; write output to a temp dir to avoid clutter.
                 // $1 is the source file path.
-                "out=$(mktemp -d /tmp/subparse-rustc.XXXXXX) && trap 'rm -rf \"$out\"' EXIT; rustc --edition 2021 --crate-type lib --emit=dep-info -o \"$out/out\" \"$1\"".into(),
-                "subparse-rustc".into(),
+                "out=$(mktemp -d /tmp/subcheck-rustc.XXXXXX) && trap 'rm -rf \"$out\"' EXIT; rustc --edition 2021 --crate-type lib --emit=dep-info -o \"$out/out\" \"$1\"".into(),
+                "subcheck-rustc".into(),
                 "{file}".into(),
             ],
             "rs",
@@ -439,8 +1182,8 @@ impl TempFileCommandParser {
             "sh",
             vec![
                 "-c".into(),
-                "out=$(mktemp -d /tmp/subparse-quarto.XXXXXX) && trap 'rm -rf \"$out\"' EXIT; quarto render \"$1\" --to markdown --output-dir \"$out\" --quiet >/dev/null 2>&1".into(),
-                "subparse-quarto".into(),
+                "out=$(mktemp -d /tmp/subcheck-quarto.XXXXXX) && trap 'rm -rf \"$out\"' EXIT; quarto render \"$1\" --to markdown --output-dir \"$out\" --quiet >/dev/null 2>&1".into(),
+                "subcheck-quarto".into(),
                 "{file}".into(),
             ],
             "qmd",
@@ -452,7 +1195,7 @@ impl Parser for TempFileCommandParser {
     fn parse(&self, input: &str) -> bool {
         let mut path = std::env::temp_dir();
         let fname = format!(
-            "subparse-{}-{}.{}",
+            "subcheck-{}-{}.{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

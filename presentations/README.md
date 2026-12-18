@@ -1,10 +1,10 @@
 # Presentations
 
-This directory contains a Quarto presentation explaining the `subparse` package.
+This directory contains a Quarto presentation explaining the `subcheck` package.
 
 ## Files
 
-- `subparse.qmd` — Quarto RevealJS presentation source
+- `subcheck.qmd` — Quarto RevealJS presentation source
 - `react-setup.html` — React, ReactDOM, and Babel CDN scripts plus styles used by the interactive React components in the deck
 
 ## Render or preview
@@ -12,14 +12,14 @@ This directory contains a Quarto presentation explaining the `subparse` package.
 From the repository root:
 
 ```bash
-quarto preview presentations/subparse.qmd
+quarto preview presentations/subcheck.qmd
 ```
 
 Or render a standalone HTML file:
 
 ```bash
-quarto render presentations/subparse.qmd
-open presentations/subparse.html
+quarto render presentations/subcheck.qmd
+open presentations/subcheck.html
 ```
 
 ## React.js components

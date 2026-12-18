@@ -1,4 +1,4 @@
-use subparse::{CommandParser, Parser, find_maximal_substrings};
+use subcheck::{CommandParser, Parser, find_maximal_substrings};
 
 fn main() {
     // This example demonstrates an external/subprocess parser.

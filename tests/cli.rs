@@ -2,7 +2,7 @@ use std::fs;
 use std::process::Command;
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_subparse"))
+    Command::new(env!("CARGO_BIN_EXE_subcheck"))
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn cli_json_output_format() {
 
 #[test]
 fn cli_reads_file() {
-    let dir = std::env::temp_dir().join(format!("subparse-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("subcheck-test-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("input.txt");
     fs::write(&path, "a12b3").unwrap();
@@ -115,7 +115,13 @@ fn cli_bash_parser_smoke() {
 fn cli_python_parser_works_without_python_on_path() {
     let mut cmd = bin();
     let out = cmd
-        .args(["--text", "x = 1\nprint(x)\n", "-p", "python", "--offsets"])
+        .args([
+            "--text",
+            "x = 1\nprint(x)\n",
+            "-p",
+            "python-ast",
+            "--offsets",
+        ])
         .env("PATH", "")
         .output()
         .expect("run binary");
@@ -126,6 +132,72 @@ fn cli_python_parser_works_without_python_on_path() {
     );
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("x = 1\\nprint(x)\\n"));
+}
+
+#[test]
+fn cli_python_compile_parser_works_without_python_on_path() {
+    let mut cmd = bin();
+    let invalid = cmd
+        .args([
+            "--text",
+            "return 1\n",
+            "-p",
+            "python-bytecode-compile",
+            "--offsets",
+        ])
+        .env("PATH", "")
+        .output()
+        .expect("run binary");
+    assert!(
+        invalid.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&invalid.stderr)
+    );
+    let stdout = String::from_utf8(invalid.stdout).unwrap();
+    assert!(!stdout.contains("return 1\\n"));
+
+    let mut cmd = bin();
+    let valid = cmd
+        .args([
+            "--text",
+            "x = 1\nprint(x)\n",
+            "-p",
+            "python-bytecode-compile",
+            "--offsets",
+        ])
+        .env("PATH", "")
+        .output()
+        .expect("run binary");
+    assert!(
+        valid.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    let stdout = String::from_utf8(valid.stdout).unwrap();
+    assert!(stdout.contains("x = 1\\nprint(x)\\n"));
+}
+
+#[test]
+fn cli_javascript_parser_works_without_node_on_path() {
+    let mut cmd = bin();
+    let out = cmd
+        .args([
+            "--text",
+            "const answer = 42;\n\nconst = ;\n",
+            "-p",
+            "javascript",
+            "--offsets",
+        ])
+        .env("PATH", "")
+        .output()
+        .expect("run binary");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("const answer = 42;"));
 }
 
 #[test]
@@ -243,4 +315,78 @@ fn cli_json_output_escapes_text() {
     assert!(out.status.success());
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert_eq!(stdout, "[{\"start\":0,\"end\":2,\"text\":\"a\\n\"}]\n");
+}
+
+fn command_available(program: &str, args: &[&str]) -> bool {
+    std::process::Command::new(program)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok()
+}
+
+#[test]
+fn cli_c_parser_smoke_when_available() {
+    if !command_available("gcc", &["--version"]) {
+        eprintln!("skipping c cli smoke test (gcc not available)");
+        return;
+    }
+    let out = bin()
+        .args([
+            "--text",
+            "int main(void){return 0;} BROKEN(",
+            "-p",
+            "c",
+            "--offsets",
+        ])
+        .output()
+        .expect("run binary");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("int main(void){return 0;}"));
+}
+
+#[test]
+fn cli_cpp_parser_smoke_when_available() {
+    if !command_available("g++", &["--version"]) {
+        eprintln!("skipping cpp cli smoke test (g++ not available)");
+        return;
+    }
+    let out = bin()
+        .args([
+            "--text",
+            "int main(){return 0;} class {",
+            "-p",
+            "cpp",
+            "--offsets",
+        ])
+        .output()
+        .expect("run binary");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("int main(){return 0;}"));
+}
+
+#[test]
+fn cli_python_alias_names_work() {
+    let out = bin()
+        .args(["--text", "import os\nBROKEN(", "-p", "python", "--offsets"])
+        .output()
+        .expect("run binary");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("import os"));
 }

@@ -1,4 +1,4 @@
-use subparse::{Parser, PythonParser, find_maximal_substrings};
+use subcheck::{Parser, PythonParser, find_maximal_substrings};
 
 fn main() {
     // The built-in Python parser is implemented in Rust via `rustpython-parser`.

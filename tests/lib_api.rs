@@ -1,8 +1,8 @@
-use subparse::{
-    CommandParser, FinderConfig, FnParser, MarkdownParser, Parser, PythonParser,
-    default_thread_count, find_maximal_substrings, find_maximal_substrings_parallel,
-    find_maximal_substrings_parallel_with_config, find_maximal_substrings_with_config,
-    parse_command_spec,
+use subcheck::{
+    CommandParser, FinderConfig, FnParser, JavaScriptParser, MarkdownParser, Parser,
+    PythonCompileParser, PythonParser, default_thread_count, find_maximal_substrings,
+    find_maximal_substrings_parallel, find_maximal_substrings_parallel_with_config,
+    find_maximal_substrings_with_config, parse_command_spec,
 };
 
 #[test]
@@ -58,7 +58,7 @@ fn markdown_parser_is_permissive() {
 #[test]
 fn python_parser_uses_rust_parser() {
     let p = PythonParser;
-    assert_eq!(p.name(), "python");
+    assert_eq!(p.name(), "python-ast");
     assert!(p.parse("x = 1\n"));
     assert!(p.parse("def ok():\n    return 1\n"));
     assert!(p.parse("# comment only\n"));
@@ -80,6 +80,88 @@ fn python_parser_parallel_matches_sequential() {
     let input = "x = 1\nprint(x)\n";
     let seq = find_maximal_substrings(&PythonParser, input);
     let par = find_maximal_substrings_parallel(&PythonParser, input, 2);
+    assert_eq!(par, seq);
+}
+
+#[test]
+fn python_compile_parser_checks_compile_time_errors() {
+    let p = PythonCompileParser;
+    assert_eq!(p.name(), "python-bytecode-compile");
+    assert!(p.parse("x = 1\n"));
+    assert!(p.parse("def ok():\n    return 1\n"));
+    assert!(!p.parse("def broken(\n"));
+    // These parse as Python grammar but fail compilation outside their valid context.
+    assert!(!p.parse("return 1\n"));
+    assert!(!p.parse("break\n"));
+    assert!(!p.parse("continue\n"));
+}
+
+#[test]
+fn python_compile_parser_is_stricter_than_python_parser() {
+    let source = "return 1\n";
+    assert!(PythonParser.parse(source));
+    assert!(!PythonCompileParser.parse(source));
+}
+
+#[test]
+fn python_compile_parser_finder_returns_whole_valid_program() {
+    let input = "x = 1\nprint(x)\n";
+    let ms = find_maximal_substrings(&PythonCompileParser, input);
+    assert_eq!(ms.len(), 1);
+    assert_eq!(ms[0].text, input);
+    assert_eq!(ms[0].range, 0..input.len());
+}
+
+#[test]
+fn python_compile_parser_parallel_matches_sequential() {
+    let input = "def ok():\n    return 1\n";
+    let seq = find_maximal_substrings(&PythonCompileParser, input);
+    let par = find_maximal_substrings_parallel(&PythonCompileParser, input, 2);
+    assert_eq!(par, seq);
+}
+
+#[test]
+fn command_parser_python_compile_smoke_when_available() {
+    let has_py = std::process::Command::new("python3")
+        .args(["-c", "import sys"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !has_py {
+        eprintln!("skipping python-bytecode-compile command smoke test (python3 not available)");
+        return;
+    }
+    let p = CommandParser::python_compile();
+    assert!(p.parse("x = 1\n"));
+    assert!(!p.parse("return 1\n"));
+}
+
+#[test]
+fn javascript_parser_uses_rust_parser() {
+    let p = JavaScriptParser;
+    assert_eq!(p.name(), "javascript");
+    assert!(p.parse("const answer = 42;\n"));
+    assert!(p.parse("function add(a, b) { return a + b; }\n"));
+    assert!(p.parse("import value from 'module';\n"));
+    assert!(!p.parse("const = ;\n"));
+    assert!(!p.parse("function broken( {\n"));
+    assert!(!p.parse("let x = ;\n"));
+}
+
+#[test]
+fn javascript_parser_finder_returns_whole_valid_program() {
+    let input = "const answer = 42;\nconsole.log(answer);\n";
+    let ms = find_maximal_substrings(&JavaScriptParser, input);
+    assert_eq!(ms.len(), 1);
+    assert_eq!(ms[0].text, input);
+    assert_eq!(ms[0].range, 0..input.len());
+}
+
+#[test]
+fn javascript_parser_parallel_matches_sequential() {
+    let input = "const answer = 42;\nconsole.log(answer);\n";
+    let seq = find_maximal_substrings(&JavaScriptParser, input);
+    let par = find_maximal_substrings_parallel(&JavaScriptParser, input, 2);
     assert_eq!(par, seq);
 }
 

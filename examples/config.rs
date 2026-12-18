@@ -1,4 +1,4 @@
-use subparse::{FinderConfig, FnParser, find_maximal_substrings_parallel_with_config};
+use subcheck::{FinderConfig, FnParser, find_maximal_substrings_parallel_with_config};
 
 fn main() {
     // Accept alphabetic words (including spaces) so the whole phrase is parseable,

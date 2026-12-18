@@ -1,10 +1,10 @@
 [package]
-name = "subparse"
+name = "subcheck"
 version = "0.1.0"
 edition = "2024"
 description = "Find maximal-length substrings that parse according to a given parser"
 license = "MIT"
-repository = "https://github.com/galen/subparse"
+repository = "https://github.com/galenseilis/subcheck"
 readme = "README.md"
 keywords = ["parser", "substring", "cli"]
 categories = ["command-line-utilities", "parsing"]
@@ -12,7 +12,11 @@ categories = ["command-line-utilities", "parsing"]
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+oxc_allocator = "0.158.0"
+oxc_parser = "0.158.0"
+oxc_span = "0.158.0"
 rayon = "1"
+rustpython-compiler = "0.4.0"
 rustpython-parser = "0.4.0"
 
 [dev-dependencies]

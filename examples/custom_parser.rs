@@ -1,4 +1,4 @@
-use subparse::{FnParser, find_maximal_substrings};
+use subcheck::{FnParser, find_maximal_substrings};
 
 fn main() {
     // A tiny custom parser: accepts only non-empty ASCII-digit strings.

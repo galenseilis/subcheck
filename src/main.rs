@@ -1,14 +1,15 @@
 use anyhow::{Context, Result};
 use clap::{Parser as ClapParser, ValueEnum};
 use std::path::PathBuf;
-use subparse::{
-    CommandParser, FinderConfig, FnParser, Parser, PythonParser, TempFileCommandParser,
+use subcheck::{
+    CommandParser, FinderConfig, FnParser, JavaScriptParser, Parser, PythonCodeParser,
+    PythonCompileParser, PythonParser, PythonWouldRunParser, TempFileCommandParser,
     default_thread_count, find_maximal_substrings_parallel_with_config, parse_command_spec,
     read_input,
 };
 
 #[derive(ClapParser, Debug)]
-#[command(name = "subparse")]
+#[command(name = "subcheck")]
 #[command(about = "Find maximal-length substrings that parse according to a given parser")]
 struct Cli {
     /// Input file to scan. Use '-' to read from stdin.
@@ -55,10 +56,28 @@ enum BuiltinParser {
     Bash,
     /// Sh syntax check via `sh -n /dev/stdin`
     Sh,
-    /// Python syntax check via `rustpython-parser` (in-process Rust; no Python required)
-    Python,
+    /// Python module AST parse (syntax/grammar only; RustPython parser, in-process, no execution)
+    #[value(name = "python-ast", alias = "python")]
+    PythonAst,
+    /// Python exec-mode bytecode compile (RustPython compiler; catches compile/scope errors, no execution)
+    #[value(name = "python-bytecode-compile", alias = "python-compile")]
+    PythonBytecodeCompile,
+    /// Python AST fragment filter (accepts script-like statements; rejects bare/prose top-level expressions)
+    #[value(name = "python-script-ast", alias = "python-code")]
+    PythonScriptAst,
+    /// Python static exec heuristic (compile + AST filters + no obvious undefined module-scope names; no execution)
+    #[value(name = "python-static-exec", alias = "python-would-run")]
+    PythonStaticExec,
+    /// JavaScript syntax check via Oxc (in-process Rust; no Node.js required)
+    #[value(name = "javascript")]
+    JavaScript,
     /// PowerShell syntax check via `pwsh` (PowerShell 7+). Uses PSParser::Tokenize.
     Powershell,
+    /// C syntax check via `gcc -x c -fsyntax-only -` (requires gcc)
+    C,
+    /// C++ syntax check via `g++ -x c++ -fsyntax-only -` (requires g++)
+    #[value(name = "cpp", alias = "c++")]
+    Cpp,
     /// Rust syntax check via `rustc` on a temp file (compiled as a library crate).
     Rust,
     /// Markdown: accepts any UTF-8 text without NUL bytes (CommonMark is permissive; use --cmd for stricter parsing).
@@ -101,8 +120,14 @@ fn main() -> Result<()> {
         match cli.parser {
             BuiltinParser::Bash => Box::new(CommandParser::bash()),
             BuiltinParser::Sh => Box::new(CommandParser::sh()),
-            BuiltinParser::Python => Box::new(PythonParser),
+            BuiltinParser::PythonAst => Box::new(PythonParser),
+            BuiltinParser::PythonBytecodeCompile => Box::new(PythonCompileParser),
+            BuiltinParser::PythonScriptAst => Box::new(PythonCodeParser),
+            BuiltinParser::PythonStaticExec => Box::new(PythonWouldRunParser),
+            BuiltinParser::JavaScript => Box::new(JavaScriptParser),
             BuiltinParser::Powershell => Box::new(CommandParser::powershell()),
+            BuiltinParser::C => Box::new(CommandParser::c()),
+            BuiltinParser::Cpp => Box::new(CommandParser::cpp()),
             BuiltinParser::Rust => Box::new(TempFileCommandParser::rust()),
             BuiltinParser::Markdown => Box::new(FnParser::new("markdown", |s: &str| {
                 // CommonMark accepts essentially any UTF-8 text as a valid document.
@@ -165,7 +190,7 @@ fn escape_text(s: &str) -> String {
     out
 }
 
-fn print_json(matches: &[subparse::Match]) -> Result<()> {
+fn print_json(matches: &[subcheck::Match]) -> Result<()> {
     print!("[");
     for (i, m) in matches.iter().enumerate() {
         if i > 0 {
