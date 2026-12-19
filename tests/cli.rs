@@ -158,7 +158,7 @@ fn cli_python_checker_works_without_python_on_path() {
 }
 
 #[test]
-fn cli_javascript_parser_works_without_node_on_path() {
+fn cli_javascript_checker_works_without_node_on_path() {
     let mut cmd = bin();
     let out = cmd
         .args([

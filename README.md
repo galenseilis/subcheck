@@ -1,8 +1,8 @@
 # subcheck
 
-`subcheck` is a Rust library + CLI that finds **maximal parseable substrings** in a string or file.
+`subcheck` is a Rust library + CLI that finds **maximal accepted substrings** in a string or file.
 
-Given an input and a parser, it returns substrings that the parser accepts and that are not properly contained inside any larger accepted substring.
+Given an input and a checker, it returns substrings that the checker accepts and that are not properly contained inside any larger accepted substring.
 
 ## Why
 
@@ -10,7 +10,7 @@ This is useful when you have mixed content and want to extract the largest chunk
 
 ## Features
 
-- Library API for custom checkers (`Parser` trait, `FnParser`)
+- Library API for custom checkers (`Checker` trait, `FnChecker`)
 - One built-in checker per language/format (best-effort static validation)
 - Python checker is static and in-process (compile + AST filters + undefined-name heuristic; no execution)
 - JavaScript checker is static and in-process via Oxc (no Node.js process)
@@ -91,7 +91,7 @@ One built-in checker per language/format. Checkers are best-effort static valida
 - `json` – structural validity check
 - `line` – plain single-line text check (no NUL/newline)
 
-### Custom external parser (`--cmd`)
+### Custom external checker (`--cmd`)
 
 The command is split shell-style. The candidate substring is sent to **stdin**. Exit code `0` means "parses".
 
@@ -104,7 +104,7 @@ subcheck --text '{"a":1} junk [2]' \
   --cmd "python3 -c 'import json,sys; json.load(sys.stdin)'" \
   --offsets
 
-# Digits-only parser via python
+# Digits-only checker via python
 subcheck --text 'a12b345c' \
   --cmd "python3 -c 'import sys; s=sys.stdin.read(); sys.exit(0 if s.isdigit() and s!=\"\" else 1)'" \
   -f json
@@ -127,15 +127,15 @@ subcheck --text '{"a":1} xx [2]' -p json -f json
 
 - `--min-len <N>`: ignore candidates shorter than `N` bytes
 - `--ignore-whitespace-only`: drop matches that are only whitespace
-- `--threads <N>` / `-j <N>`: number of worker threads used for parse checks (default: all available cores). `0` also means all cores.
+- `--threads <N>` / `-j <N>`: number of worker threads used for checks (default: all available cores). `0` also means all cores.
   - Example: `subcheck examples/inputs/mixed_bash.txt -p bash --offsets --threads 2`
 
 ## Library usage
 
 ```rust
-use subcheck::{find_maximal_substrings, FnParser, Parser};
+use subcheck::{find_maximal_substrings, FnChecker, Parser};
 
-let digits = FnParser::new("digits", |s: &str| {
+let digits = FnChecker::new("digits", |s: &str| {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
 });
 
@@ -158,57 +158,57 @@ for m in matches {
 }
 ```
 
-`PythonChecker` compiles candidates in `exec` mode with RustPython, then applies conservative static filters (no execution): it rejects prose-like top-level expressions and obvious undefined module-scope names. It is `Sync`, works with the parallel finder, and does not shell out to Python. It cannot prove runtime success; use `CommandParser::python_external()` or `--cmd` if you specifically want an installed interpreter.
+`PythonChecker` compiles candidates in `exec` mode with RustPython, then applies conservative static filters (no execution): it rejects prose-like top-level expressions and obvious undefined module-scope names. It is `Sync`, works with the parallel finder, and does not shell out to Python. It cannot prove runtime success; use `CommandChecker::python_external()` or `--cmd` if you specifically want an installed interpreter.
 
-### JavaScript parser (pure Rust)
+### JavaScript checker (pure Rust)
 
 ```rust
-use subcheck::{JavaScriptParser, find_maximal_substrings};
+use subcheck::{JavaScriptChecker, find_maximal_substrings};
 
-let parser = JavaScriptParser;
+let checker = JavaScriptChecker;
 let matches = find_maximal_substrings(&parser, "const ok = 1;\n\nconst = ;\n");
 for m in matches {
     println!("{}..{} => {:?}", m.start(), m.end(), m.text);
 }
 ```
 
-`JavaScriptParser` uses Oxc to parse unambiguous JavaScript (scripts or ES modules) in-process. It is `Sync`, works with the parallel finder, and does not shell out to Node.js. JSX and TypeScript syntax are not enabled.
+`JavaScriptChecker` uses Oxc to parse unambiguous JavaScript (scripts or ES modules) in-process. It is `Sync`, works with the parallel finder, and does not shell out to Node.js. JSX and TypeScript syntax are not enabled.
 
-### External command parser
+### External command checker
 
 ```rust,no_run
-use subcheck::{find_maximal_substrings, CommandParser};
+use subcheck::{find_maximal_substrings, CommandChecker};
 
-let parser = CommandParser::bash(); // stdin -> bash -n
+let checker = CommandChecker::bash(); // stdin -> bash -n
 let matches = find_maximal_substrings(&parser, "echo hi; if then fi; echo ok");
 for m in matches {
     println!("{}..{} => {:?}", m.start(), m.end(), m.text);
 }
 ```
 
-### Temp-file command parser
+### Temp-file command checker
 
-Some tools need a file path instead of stdin. `TempFileCommandParser` writes the candidate to a temp file and replaces `{file}` in args.
+Some tools need a file path instead of stdin. `TempFileCommandChecker` writes the candidate to a temp file and replaces `{file}` in args.
 
 ```rust,no_run
-use subcheck::{find_maximal_substrings, TempFileCommandParser};
+use subcheck::{find_maximal_substrings, TempFileCommandChecker};
 
-let rust = TempFileCommandParser::rust();
+let rust = TempFileCommandChecker::rust();
 let matches = find_maximal_substrings(&rust, "pub fn ok() {}\n\nfn broken(");
 # let _ = matches;
 ```
 
 ### Core API
 
-- `Parser` trait – implement `parse(&str) -> bool`
-- `FnParser` – parser from a closure/function
+- `Checker` trait – implement `parse(&str) -> bool`
+- `FnChecker` – parser from a closure/function
 - `PythonChecker` – in-process Python static checker (RustPython compile + conservative "would-run" filters; no execution)
-- `JavaScriptParser` – fast in-process JavaScript parser (Oxc)
-- `MarkdownParser` – permissive Markdown validator
-- `CommandParser` – stdin-based external command parser
+- `JavaScriptChecker` – fast in-process JavaScript checker (Oxc)
+- `MarkdownChecker` – permissive Markdown checker
+- `CommandChecker` – stdin-based external command checker
   - constructors: `new`, `bash`, `sh`, `python_external`, `python_compile`, `powershell`, `yaml`, `toml`, `r`
   - helper: `parse_command_spec("...")`
-- `TempFileCommandParser` – file-based external command parser (`{file}` placeholder)
+- `TempFileCommandChecker` – file-based external command checker (`{file}` placeholder)
   - constructors: `new`, `rust`, `quarto`
 - `find_maximal_substrings` / `find_maximal_substrings_with_config`
 - Parallel APIs: `find_maximal_substrings_parallel` / `find_maximal_substrings_parallel_with_config` (require `Parser: Sync`)
@@ -226,7 +226,7 @@ This can produce overlapping matches when two valid regions cannot be merged int
 
 ## Performance
 
-The finder enumerates char-boundary substrings and may make up to `O(n^2)` parser calls. Each candidate parse is independent, so the CLI and library parallel APIs distribute these checks across threads (default: all cores). Python and JavaScript checks use in-process Rust parsers rather than spawning a language runtime for each candidate. For very large inputs, keep in mind the number of parser calls is still quadratic; consider caching in your `Parser` implementation.
+The finder enumerates char-boundary substrings and may make up to `O(n^2)` checker calls. Each candidate parse is independent, so the CLI and library parallel APIs distribute these checks across threads (default: all cores). Python and JavaScript checks use in-process Rust parsers rather than spawning a language runtime for each candidate. For very large inputs, keep in mind the number of checker calls is still quadratic; consider caching in your `Parser` implementation.
 
 
 ## Examples
@@ -234,10 +234,10 @@ The finder enumerates char-boundary substrings and may make up to `O(n^2)` parse
 - CLI demo script: `examples/run_all.sh`
 - Example inputs: `examples/inputs/`
 - Library examples:
-  - `cargo run --example custom_parser`
-  - `cargo run --example python_parser`
-  - `cargo run --example javascript_parser`
-  - `cargo run --example command_parser`
+  - `cargo run --example custom_checker`
+  - `cargo run --example python_checker`
+  - `cargo run --example javascript_checker`
+  - `cargo run --example command_checker`
   - `cargo run --example config`
 
 See [`examples/README.md`](examples/README.md) for details.
@@ -268,5 +268,5 @@ Includes unit tests, integration tests for the CLI, and Rustdoc examples.
 - `markdown` mode is intentionally permissive because CommonMark accepts most text; use `--cmd` with a stricter Markdown tool if needed.
 - `quarto` mode uses `quarto render` as a best-effort check and may be slower/heavier than pure syntax parsing.
 - The built-in `javascript` parser is pure Rust and does not require Node.js. It accepts standard scripts and ES modules, but not JSX or TypeScript syntax.
-- The built-in `python` checker follows RustPython compile rules (not a specific CPython version) and applies conservative static "would-run" filters. It can still produce false positives/negatives for runtime success. Use `CommandParser::python_compile()` to check compilation against an installed CPython.
+- The built-in `python` checker follows RustPython compile rules (not a specific CPython version) and applies conservative static "would-run" filters. It can still produce false positives/negatives for runtime success. Use `CommandChecker::python_compile()` to check compilation against an installed CPython.
 - External parser availability depends on installed tools (`gcc`/`g++`, `python3` for YAML/TOML and custom `--cmd` examples, `pwsh`, `rustc`, `quarto`, `Rscript`, PyYAML/tomli, etc.).

@@ -1,10 +1,10 @@
 use subcheck::{
-    FinderConfig, FnParser, Match, Parser, find_maximal_substrings,
+    FinderConfig, FnChecker, Match, Checker, find_maximal_substrings,
     find_maximal_substrings_with_config,
 };
 
-fn assert_invariants<P: Parser + ?Sized>(
-    parser: &P,
+fn assert_invariants<C: Checker + ?Sized>(
+    checker: &C,
     input: &str,
     cfg: &FinderConfig,
     ms: &[Match],
@@ -24,7 +24,7 @@ fn assert_invariants<P: Parser + ?Sized>(
             );
         }
         assert!(
-            parser.parse(&m.text),
+            checker.check(&m.text),
             "returned match does not parse: {:?}",
             m
         );
@@ -66,7 +66,7 @@ fn assert_invariants<P: Parser + ?Sized>(
             if cfg.ignore_whitespace_only && slice.trim().is_empty() {
                 continue;
             }
-            if parser.parse(slice) {
+            if checker.check(slice) {
                 let covered = ms.iter().any(|m| m.start() <= s && e <= m.end());
                 assert!(
                     covered,
@@ -88,7 +88,7 @@ fn assert_invariants<P: Parser + ?Sized>(
                         if cfg.ignore_whitespace_only && oslice.trim().is_empty() {
                             return false;
                         }
-                        parser.parse(oslice)
+                        checker.check(oslice)
                     })
                 });
                 if is_maximal {
@@ -108,8 +108,8 @@ fn assert_invariants<P: Parser + ?Sized>(
 
 #[derive(Clone)]
 struct DigitsParser;
-impl Parser for DigitsParser {
-    fn parse(&self, input: &str) -> bool {
+impl Checker for DigitsParser {
+    fn check(&self, input: &str) -> bool {
         !input.is_empty() && input.bytes().all(|b| b.is_ascii_digit())
     }
     fn name(&self) -> &str {
@@ -119,8 +119,8 @@ impl Parser for DigitsParser {
 
 #[derive(Clone)]
 struct BalancedParenParser;
-impl Parser for BalancedParenParser {
-    fn parse(&self, input: &str) -> bool {
+impl Checker for BalancedParenParser {
+    fn check(&self, input: &str) -> bool {
         if input.is_empty() {
             return false;
         }
@@ -188,7 +188,7 @@ fn adjacent_and_separated_matches() {
 
 #[test]
 fn overlapping_maximal_regions() {
-    let p = FnParser::new("ab-or-bc", |s: &str| s == "ab" || s == "bc");
+    let p = FnChecker::new("ab-or-bc", |s: &str| s == "ab" || s == "bc");
     let cfg = FinderConfig::default();
     let input = "abc";
     let ms = find_maximal_substrings(&p, input);
@@ -214,7 +214,7 @@ fn nested_parseables_only_maximal_returned() {
 #[test]
 fn unicode_char_boundaries() {
     // "é" is 2 bytes in UTF-8; parser accepts ASCII letters only, so it splits around é.
-    let p = FnParser::new("ascii-alpha", |s: &str| {
+    let p = FnChecker::new("ascii-alpha", |s: &str| {
         !s.is_empty() && s.chars().all(|c| c.is_ascii_alphabetic())
     });
     let cfg = FinderConfig::default();
@@ -230,7 +230,7 @@ fn unicode_char_boundaries() {
 
 #[test]
 fn unicode_multibyte_parseable() {
-    let p = FnParser::new("cjk-or-ascii", |s: &str| {
+    let p = FnChecker::new("cjk-or-ascii", |s: &str| {
         !s.is_empty()
             && s.chars()
                 .all(|c| c == '你' || c == '好' || c.is_ascii_alphabetic())
@@ -260,7 +260,7 @@ fn min_len_filters_small_matches() {
 
 #[test]
 fn ignore_whitespace_only_filters() {
-    let p = FnParser::new("spaces-or-words", |s: &str| {
+    let p = FnChecker::new("spaces-or-words", |s: &str| {
         !s.is_empty() && s.chars().all(|c| c.is_alphabetic() || c == ' ')
     });
     let cfg = FinderConfig {
@@ -274,7 +274,7 @@ fn ignore_whitespace_only_filters() {
     assert_eq!(ms[0].text, "  hi  ");
     assert_invariants(&p, input, &cfg, &ms);
 
-    let p2 = FnParser::new("spaces-only", |s: &str| {
+    let p2 = FnChecker::new("spaces-only", |s: &str| {
         !s.is_empty() && s.chars().all(|c| c == ' ')
     });
     let ms2 = find_maximal_substrings_with_config(&p2, input, &cfg);

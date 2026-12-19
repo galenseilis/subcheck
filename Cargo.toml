@@ -2,11 +2,11 @@
 name = "subcheck"
 version = "0.1.0"
 edition = "2024"
-description = "Find maximal-length substrings that parse according to a given parser"
+description = "Find maximal-length substrings accepted by a given checker"
 license = "MIT"
 repository = "https://github.com/galenseilis/subcheck"
 readme = "README.md"
-keywords = ["parser", "substring", "cli"]
+keywords = ["checker", "substring", "cli"]
 categories = ["command-line-utilities", "parsing"]
 
 [dependencies]

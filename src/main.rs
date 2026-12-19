@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser as ClapParser, ValueEnum};
 use std::path::PathBuf;
 use subcheck::{
-    CommandParser, FinderConfig, FnParser, JavaScriptParser, Parser, TempFileCommandParser,
+    CommandChecker, FinderConfig, FnChecker, JavaScriptChecker, Checker, TempFileCommandChecker,
     default_thread_count, find_maximal_substrings_parallel_with_config, parse_command_spec,
     read_input,
 };
@@ -20,8 +20,8 @@ struct Cli {
     text: Option<String>,
 
     /// Built-in checker to use.
-    #[arg(long = "parser", short = 'p', visible_alias = "checker", value_enum, default_value_t = BuiltinChecker::Bash)]
-    parser: BuiltinChecker,
+    #[arg(long = "checker", short = 'p', visible_alias = "parser", value_enum, default_value_t = BuiltinChecker::Bash)]
+    checker: BuiltinChecker,
 
     /// External checker command. The candidate substring is sent to stdin; exit 0 = accepted.
     /// Example: --cmd "bash -n /dev/stdin" or --cmd "python3 -c 'import json,sys; json.load(sys.stdin)'"
@@ -104,29 +104,29 @@ fn main() -> Result<()> {
             .with_context(|| format!("reading input {}", input_path.display()))?
     };
 
-    let parser: Box<dyn Parser + Sync> = if let Some(cmd) = &cli.cmd {
+    let checker: Box<dyn Checker + Sync> = if let Some(cmd) = &cli.cmd {
         Box::new(parse_command_spec(cmd).context("parsing --cmd")?)
     } else {
-        match cli.parser {
-            BuiltinChecker::Bash => Box::new(CommandParser::bash()),
-            BuiltinChecker::Sh => Box::new(CommandParser::sh()),
+        match cli.checker {
+            BuiltinChecker::Bash => Box::new(CommandChecker::bash()),
+            BuiltinChecker::Sh => Box::new(CommandChecker::sh()),
             BuiltinChecker::Python => Box::new(subcheck::PythonChecker),
-            BuiltinChecker::JavaScript => Box::new(JavaScriptParser),
-            BuiltinChecker::Powershell => Box::new(CommandParser::powershell()),
-            BuiltinChecker::C => Box::new(CommandParser::c()),
-            BuiltinChecker::Cpp => Box::new(CommandParser::cpp()),
-            BuiltinChecker::Rust => Box::new(TempFileCommandParser::rust()),
-            BuiltinChecker::Markdown => Box::new(FnParser::new("markdown", |s: &str| {
+            BuiltinChecker::JavaScript => Box::new(JavaScriptChecker),
+            BuiltinChecker::Powershell => Box::new(CommandChecker::powershell()),
+            BuiltinChecker::C => Box::new(CommandChecker::c()),
+            BuiltinChecker::Cpp => Box::new(CommandChecker::cpp()),
+            BuiltinChecker::Rust => Box::new(TempFileCommandChecker::rust()),
+            BuiltinChecker::Markdown => Box::new(FnChecker::new("markdown", |s: &str| {
                 // CommonMark accepts essentially any UTF-8 text as a valid document.
                 // We only reject NUL bytes. For stricter validation, use --cmd.
                 !s.is_empty() && !s.contains('\0')
             })),
-            BuiltinChecker::Yaml => Box::new(CommandParser::yaml()),
-            BuiltinChecker::Toml => Box::new(CommandParser::toml()),
-            BuiltinChecker::R => Box::new(CommandParser::r()),
-            BuiltinChecker::Quarto => Box::new(TempFileCommandParser::quarto()),
-            BuiltinChecker::Json => Box::new(FnParser::new("json", |s: &str| json_valid(s))),
-            BuiltinChecker::Line => Box::new(FnParser::new("line", |s: &str| {
+            BuiltinChecker::Yaml => Box::new(CommandChecker::yaml()),
+            BuiltinChecker::Toml => Box::new(CommandChecker::toml()),
+            BuiltinChecker::R => Box::new(CommandChecker::r()),
+            BuiltinChecker::Quarto => Box::new(TempFileCommandChecker::quarto()),
+            BuiltinChecker::Json => Box::new(FnChecker::new("json", |s: &str| json_valid(s))),
+            BuiltinChecker::Line => Box::new(FnChecker::new("line", |s: &str| {
                 !s.is_empty() && !s.contains('\0') && !s.contains('\n')
             })),
         }
@@ -139,7 +139,7 @@ fn main() -> Result<()> {
 
     let threads = cli.threads.unwrap_or_else(default_thread_count);
     let matches =
-        find_maximal_substrings_parallel_with_config(parser.as_ref(), &input, &config, threads);
+        find_maximal_substrings_parallel_with_config(checker.as_ref(), &input, &config, threads);
 
     match cli.format {
         OutputFormat::Text => {

@@ -1,9 +1,9 @@
-use subcheck::{JavaScriptParser, Parser, find_maximal_substrings};
+use subcheck::{JavaScriptChecker, Checker, find_maximal_substrings};
 
 fn main() {
     // The built-in JavaScript parser is implemented in Rust via Oxc.
     // It parses in-process, so it does not spawn Node.js for each candidate.
-    let parser = JavaScriptParser;
+    let checker = JavaScriptChecker;
 
     let input = r#"
 const good = 42;
@@ -15,8 +15,8 @@ function add(a, b) {
 }
 "#;
 
-    let matches = find_maximal_substrings(&parser, input);
-    println!("Parser: {}", parser.name());
+    let matches = find_maximal_substrings(&checker, input);
+    println!("Parser: {}", checker.name());
     for m in matches {
         println!("--- {}..{} ---", m.start(), m.end());
         println!("{}", m.text);

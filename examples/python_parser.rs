@@ -1,4 +1,4 @@
-use subcheck::{Parser, PythonChecker, find_maximal_substrings};
+use subcheck::{Checker, PythonChecker, find_maximal_substrings};
 
 fn main() {
     // Built-in Python checker is in-process (RustPython) and static (no execution).

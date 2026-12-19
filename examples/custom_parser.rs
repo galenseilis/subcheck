@@ -1,8 +1,8 @@
-use subcheck::{FnParser, find_maximal_substrings};
+use subcheck::{FnChecker, find_maximal_substrings};
 
 fn main() {
-    // A tiny custom parser: accepts only non-empty ASCII-digit strings.
-    let digits = FnParser::new("digits", |s: &str| {
+    // A tiny custom checker: accepts only non-empty ASCII-digit strings.
+    let digits = FnChecker::new("digits", |s: &str| {
         !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
     });
 

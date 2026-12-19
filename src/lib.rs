@@ -1,37 +1,37 @@
-//! `subcheck` finds maximal-length substrings that parse according to a given parser.
+//! `subcheck` finds maximal-length substrings that are accepted by a given checker.
 //!
 //! The crate provides:
-//! - a small [`Parser`] trait (checker interface) for plugging in any syntax/validation logic,
-//! - built-in checkers/adapters ([`FnParser`], [`PythonChecker`], [`JavaScriptParser`], [`CommandParser`], [`TempFileCommandParser`], [`MarkdownParser`]; lower-level Python parsers also available),
-//! - a finder that returns maximal parseable substrings ([`find_maximal_substrings`]).
+//! - a small [`Checker`] trait for plugging in any syntax/validation logic,
+//! - built-in checkers/adapters ([`FnChecker`], [`PythonChecker`], [`JavaScriptChecker`], [`CommandChecker`], [`TempFileCommandChecker`], [`MarkdownChecker`]),
+//! - a finder that returns maximal accepted substrings ([`find_maximal_substrings`]).
 //!
 //! ## What "maximal" means
 //!
-//! A match is *maximal* when it is parseable and is not properly contained inside any
-//! larger parseable substring. This means the finder may return overlapping matches when
-//! two different parseable regions cannot be extended into one another.
+//! A match is *maximal* when it is accepted and is not properly contained inside any
+//! larger accepted substring. This means the finder may return overlapping matches when
+//! two different accepted regions cannot be extended into one another.
 //!
 //! ## Example
 //!
 //! ```rust
-//! use subcheck::{find_maximal_substrings, FnParser};
+//! use subcheck::{find_maximal_substrings, FnChecker};
 //!
-//! let digits = FnParser::new("digits", |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
+//! let digits = FnChecker::new("digits", |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
 //! let matches = find_maximal_substrings(&digits, "a12b345c");
 //!
 //! let texts: Vec<&str> = matches.iter().map(|m| m.text.as_str()).collect();
 //! assert_eq!(texts, vec!["12", "345"]);
 //! ```
 //!
-//! ## External parsers
+//! ## External checkers
 //!
-//! You can delegate parsing to an external command. The command receives the candidate on
+//! You can delegate checking to an external command. The command receives the candidate on
 //! stdin and is considered to accept it on exit code 0.
 //!
 //! ```no_run
-//! use subcheck::{find_maximal_substrings, CommandParser};
+//! use subcheck::{find_maximal_substrings, CommandChecker};
 //!
-//! let bash = CommandParser::bash(); // bash -n /dev/stdin
+//! let bash = CommandChecker::bash(); // bash -n /dev/stdin
 //! let matches = find_maximal_substrings(&bash, "echo hi; if then fi; echo ok");
 //! for m in matches {
 //!     println!("{}..{}: {}", m.start(), m.end(), m.text);
@@ -41,8 +41,8 @@
 //! ## Performance note
 //!
 //! The finder checks candidate substrings over character boundaries and may perform up to
-//! O(n^2) parser calls for an input with n characters. For expensive parsers (like shelling
-//! out to a compiler), keep inputs small or use a parser that caches results.
+//! O(n^2) checker calls for an input with n characters. For expensive checkers (like shelling
+//! out to a compiler), keep inputs small or use a checker that caches results.
 
 use anyhow::{Context, Result, bail};
 use oxc_allocator::Allocator;
@@ -56,7 +56,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::process::Command;
 
-/// A match found in the input: a maximal-length substring that parses.
+/// A match found in the input: a maximal-length substring accepted by the checker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Match {
     /// Byte range in the original input.
@@ -93,32 +93,42 @@ impl fmt::Display for Match {
     }
 }
 
-/// A parser that can validate whether a string is syntactically valid.
+/// A checker that can validate whether a string is accepted.
 ///
-/// Implement this trait to plug in any parser (a Rust function, a third-party library,
+/// Implement this trait to plug in any checker (a Rust function, a third-party library,
 /// or an external command wrapper).
-pub trait Parser {
-    /// Returns `true` if `input` is accepted by this parser.
-    fn parse(&self, input: &str) -> bool;
+pub trait Checker {
+    /// Returns `true` if `input` is accepted by this checker.
+    fn check(&self, input: &str) -> bool;
+
+    /// Backward-compatible alias for [`Checker::check`].
+    #[deprecated(note = "use Checker::check")]
+    fn parse(&self, input: &str) -> bool {
+        self.check(input)
+    }
 
     /// Optional human-readable name for diagnostics/logging.
     fn name(&self) -> &str {
-        "parser"
+        "checker"
     }
 }
 
-/// A parser implemented as a Rust closure/function.
+/// Backward-compatible trait alias.
+#[deprecated(note = "use Checker")]
+pub use Checker as Parser;
+
+/// A checker implemented as a Rust closure/function.
 ///
 /// # Example
 ///
 /// ```rust
-/// use subcheck::{FnParser, Parser};
+/// use subcheck::{FnChecker, Checker};
 ///
-/// let p = FnParser::new("digits", |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
-/// assert!(p.parse("123"));
-/// assert!(!p.parse("12a"));
+/// let p = FnChecker::new("digits", |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
+/// assert!(p.check("123"));
+/// assert!(!p.check("12a"));
 /// ```
-pub struct FnParser<F>
+pub struct FnChecker<F>
 where
     F: Fn(&str) -> bool,
 {
@@ -139,8 +149,8 @@ where
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PythonChecker;
 
-impl Parser for PythonChecker {
-    fn parse(&self, input: &str) -> bool {
+impl Checker for PythonChecker {
+    fn check(&self, input: &str) -> bool {
         if compile(
             input,
             CompileMode::Exec,
@@ -276,6 +286,8 @@ impl Parser for PythonChecker {
 
 /// Backward-compatible alias (legacy name; same static checker behavior).
 pub type PythonParser = PythonChecker;
+#[deprecated(note = "use PythonChecker")]
+pub type PythonCheck = PythonChecker;
 /// Backward-compatible alias (legacy name; same static checker behavior).
 pub type PythonCompileParser = PythonChecker;
 /// Backward-compatible alias (legacy name; same static checker behavior).
@@ -684,9 +696,9 @@ fn collect_module_loaded_names_stmt(
     walk_stmt(stmt, out);
 }
 
-/// A JavaScript syntax parser implemented in pure Rust via the Oxc parser.
+/// A JavaScript syntax checker implemented in pure Rust via the Oxc parser.
 ///
-/// This parser runs in-process, is `Sync`, and does not spawn Node.js or any other
+/// This checker runs in-process, is `Sync`, and does not spawn Node.js or any other
 /// external tool. Source is parsed as unambiguous JavaScript, so both classic scripts
 /// and ES modules are accepted. Syntax errors make a candidate fail validation;
 /// JSX/TypeScript syntax is not enabled.
@@ -694,18 +706,18 @@ fn collect_module_loaded_names_stmt(
 /// # Example
 ///
 /// ```rust
-/// use subcheck::{JavaScriptParser, Parser};
+/// use subcheck::{JavaScriptChecker, Checker};
 ///
-/// let p = JavaScriptParser;
-/// assert!(p.parse("const answer = 42;\n"));
-/// assert!(p.parse("import x from 'x';\n"));
-/// assert!(!p.parse("const = ;\n"));
+/// let p = JavaScriptChecker;
+/// assert!(p.check("const answer = 42;\n"));
+/// assert!(p.check("import x from 'x';\n"));
+/// assert!(!p.check("const = ;\n"));
 /// ```
 #[derive(Debug, Clone, Copy, Default)]
-pub struct JavaScriptParser;
+pub struct JavaScriptChecker;
 
-impl Parser for JavaScriptParser {
-    fn parse(&self, input: &str) -> bool {
+impl Checker for JavaScriptChecker {
+    fn check(&self, input: &str) -> bool {
         let allocator = Allocator::new();
         let source_type = SourceType::unambiguous();
         let result = OxcParser::new(&allocator, input, source_type).parse();
@@ -717,16 +729,16 @@ impl Parser for JavaScriptParser {
     }
 }
 
-/// A permissive Markdown "parser".
+/// A permissive Markdown checker.
 ///
 /// CommonMark treats almost any UTF-8 text as a valid document, so this accepts
 /// any non-empty string that does not contain NUL bytes. For stricter validation,
-/// use an external command parser (e.g. a Markdown linter/renderer) via [`CommandParser`].
+/// use an external command checker (e.g. a Markdown linter/renderer) via [`CommandChecker`].
 #[derive(Debug, Clone, Copy, Default)]
-pub struct MarkdownParser;
+pub struct MarkdownChecker;
 
-impl Parser for MarkdownParser {
-    fn parse(&self, input: &str) -> bool {
+impl Checker for MarkdownChecker {
+    fn check(&self, input: &str) -> bool {
         !input.is_empty() && !input.contains('\0')
     }
 
@@ -735,11 +747,11 @@ impl Parser for MarkdownParser {
     }
 }
 
-impl<F> FnParser<F>
+impl<F> FnChecker<F>
 where
     F: Fn(&str) -> bool,
 {
-    /// Create a new function-backed parser.
+    /// Create a new function-backed checker.
     pub fn new(name: impl Into<String>, func: F) -> Self {
         Self {
             name: name.into(),
@@ -748,11 +760,11 @@ where
     }
 }
 
-impl<F> Parser for FnParser<F>
+impl<F> Checker for FnChecker<F>
 where
     F: Fn(&str) -> bool,
 {
-    fn parse(&self, input: &str) -> bool {
+    fn check(&self, input: &str) -> bool {
         (self.func)(input)
     }
 
@@ -761,30 +773,30 @@ where
     }
 }
 
-/// A parser that shells out to an external command.
+/// A checker that shells out to an external command.
 ///
 /// The command is invoked as `<program> <args...>`. The candidate input is written to
-/// the command's stdin. Exit status `0` means the input parses; any other exit status
-/// (or spawn/write error) means it does not parse.
+/// the command's stdin. Exit status `0` means the input is accepted; any other exit status
+/// (or spawn/write error) means it is not accepted.
 ///
 /// # Example
 ///
 /// ```no_run
-/// use subcheck::{CommandParser, Parser};
+/// use subcheck::{CommandChecker, Checker};
 ///
-/// let p = CommandParser::bash();
-/// assert!(p.parse("echo hi\n"));
-/// assert!(!p.parse("if then fi\n"));
+/// let p = CommandChecker::bash();
+/// assert!(p.check("echo hi\n"));
+/// assert!(!p.check("if then fi\n"));
 /// ```
 #[derive(Debug, Clone)]
-pub struct CommandParser {
+pub struct CommandChecker {
     name: String,
     program: String,
     args: Vec<String>,
 }
 
-impl CommandParser {
-    /// Create a parser from a program and argument list.
+impl CommandChecker {
+    /// Create a checker from a program and argument list.
     pub fn new(program: impl Into<String>, args: Vec<String>) -> Self {
         let program = program.into();
         let name = if args.is_empty() {
@@ -811,7 +823,7 @@ impl CommandParser {
 
     /// Python syntax check by spawning `python3` and calling `ast.parse`.
     ///
-    /// This is an external/subprocess parser and is much slower than the built-in
+    /// This is an external/subprocess checker and is much slower than the built-in
     /// [`PythonChecker`]. Requires `python3` on `PATH`.
     pub fn python_external() -> Self {
         Self::new(
@@ -837,10 +849,10 @@ impl CommandParser {
         )
     }
 
-    /// Backwards-compatible alias for [`CommandParser::python_external`].
+    /// Backwards-compatible alias for [`CommandChecker::python_external`].
     ///
     /// Prefer [`PythonChecker`] for Python checking; it is in-process and much faster.
-    #[deprecated(note = "use PythonChecker (fast, in-process) or CommandParser::python_external()")]
+    #[deprecated(note = "use PythonChecker (fast, in-process) or CommandChecker::python_external()")]
     pub fn python() -> Self {
         Self::python_external()
     }
@@ -938,8 +950,8 @@ impl CommandParser {
     }
 }
 
-impl Parser for CommandParser {
-    fn parse(&self, input: &str) -> bool {
+impl Checker for CommandChecker {
+    fn check(&self, input: &str) -> bool {
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args)
             .stdin(std::process::Stdio::piped())
@@ -969,7 +981,7 @@ impl Parser for CommandParser {
     }
 }
 
-/// A parser that checks syntax by writing the candidate to a temporary file
+/// A checker that validates by writing the candidate to a temporary file
 /// and invoking a command template.
 ///
 /// The placeholder `{file}` in arguments is replaced with the temp file path.
@@ -978,21 +990,21 @@ impl Parser for CommandParser {
 /// # Example
 ///
 /// ```no_run
-/// use subcheck::{Parser, TempFileCommandParser};
+/// use subcheck::{Checker, TempFileCommandChecker};
 ///
-/// let rust = TempFileCommandParser::rust();
-/// assert!(rust.parse("pub fn hello() -> i32 { 1 }\n"));
+/// let rust = TempFileCommandChecker::rust();
+/// assert!(rust.check("pub fn hello() -> i32 { 1 }\n"));
 /// ```
 #[derive(Debug, Clone)]
-pub struct TempFileCommandParser {
+pub struct TempFileCommandChecker {
     name: String,
     program: String,
     args: Vec<String>,
     extension: String,
 }
 
-impl TempFileCommandParser {
-    /// Create a temp-file parser.
+impl TempFileCommandChecker {
+    /// Create a temp-file checker.
     ///
     /// - `program`/`args`: command to execute (`{file}` in args is replaced with the temp path)
     /// - `extension`: file extension without dot (e.g. `"rs"`)
@@ -1050,8 +1062,8 @@ impl TempFileCommandParser {
     }
 }
 
-impl Parser for TempFileCommandParser {
-    fn parse(&self, input: &str) -> bool {
+impl Checker for TempFileCommandChecker {
+    fn check(&self, input: &str) -> bool {
         let mut path = std::env::temp_dir();
         let fname = format!(
             "subcheck-{}-{}.{}",
@@ -1099,6 +1111,19 @@ impl Parser for TempFileCommandParser {
     }
 }
 
+
+// Backward-compatible type aliases (deprecated): the API now uses "Checker" naming.
+#[deprecated(note = "use FnChecker")]
+pub type FnParser<F> = FnChecker<F>;
+#[deprecated(note = "use CommandChecker")]
+pub type CommandParser = CommandChecker;
+#[deprecated(note = "use TempFileCommandChecker")]
+pub type TempFileCommandParser = TempFileCommandChecker;
+#[deprecated(note = "use JavaScriptChecker")]
+pub type JavaScriptParser = JavaScriptChecker;
+#[deprecated(note = "use MarkdownChecker")]
+pub type MarkdownParser = MarkdownChecker;
+
 /// Configuration for the substring search.
 #[derive(Debug, Clone)]
 pub struct FinderConfig {
@@ -1117,29 +1142,29 @@ impl Default for FinderConfig {
     }
 }
 
-/// Find maximal-length substrings of `input` that are accepted by `parser`.
+/// Find maximal-length substrings of `input` that are accepted by `checker`.
 ///
 /// This is the single-threaded convenience API. For parallel parsing, use
 /// [`find_maximal_substrings_parallel`] or [`find_maximal_substrings_parallel_with_config`].
 ///
 /// "Maximal" means the match is not properly contained within any other substring
-/// that also parses. This returns all such maximal parseable substrings, sorted by
+/// that is also accepted. This returns all such maximal accepted substrings, sorted by
 /// start position.
 ///
 /// The search considers all char-aligned substrings and performs up to `O(n^2)`
-/// parser calls (where `n` is the number of char boundaries). For expensive parsers
-/// (e.g. external commands), prefer small inputs or wrap your parser with caching.
-pub fn find_maximal_substrings<P: Parser + ?Sized>(parser: &P, input: &str) -> Vec<Match> {
-    find_maximal_substrings_with_config(parser, input, &FinderConfig::default())
+/// checker calls (where `n` is the number of char boundaries). For expensive checkers
+/// (e.g. external commands), prefer small inputs or wrap your checker with caching.
+pub fn find_maximal_substrings<C: Checker + ?Sized>(checker: &C, input: &str) -> Vec<Match> {
+    find_maximal_substrings_with_config(checker, input, &FinderConfig::default())
 }
 
 /// Like [`find_maximal_substrings`] but with configurable filtering.
-pub fn find_maximal_substrings_with_config<P: Parser + ?Sized>(
-    parser: &P,
+pub fn find_maximal_substrings_with_config<C: Checker + ?Sized>(
+    checker: &C,
     input: &str,
     config: &FinderConfig,
 ) -> Vec<Match> {
-    find_maximal_substrings_parallel_fallback(parser, input, config)
+    find_maximal_substrings_parallel_fallback(checker, input, config)
 }
 
 /// Maximum number of worker threads to use when the CLI/library asks for "all cores".
@@ -1154,31 +1179,31 @@ pub fn default_thread_count() -> usize {
 
 /// Parallel version of [`find_maximal_substrings`].
 ///
-/// `threads` controls how many Rayon worker threads are used for the parse checks.
+/// `threads` controls how many Rayon worker threads are used for the checks.
 /// A value of `0` means "use all available cores" (see [`default_thread_count`]).
 ///
-/// The `Parser` must be `Sync` because the same parser object is shared across
-/// workers. Each candidate substring parse is independent, so this scales well for
-/// expensive external parsers.
-pub fn find_maximal_substrings_parallel<P>(parser: &P, input: &str, threads: usize) -> Vec<Match>
+/// The `Checker` must be `Sync` because the same checker object is shared across
+/// workers. Each candidate check is independent, so this scales well for
+/// expensive external checkers.
+pub fn find_maximal_substrings_parallel<C>(checker: &C, input: &str, threads: usize) -> Vec<Match>
 where
-    P: Parser + Sync + ?Sized,
+    C: Checker + Sync + ?Sized,
 {
-    find_maximal_substrings_parallel_with_config(parser, input, &FinderConfig::default(), threads)
+    find_maximal_substrings_parallel_with_config(checker, input, &FinderConfig::default(), threads)
 }
 
 /// Parallel version of [`find_maximal_substrings_with_config`].
 ///
-/// `threads` controls how many Rayon worker threads are used for the parse checks.
+/// `threads` controls how many Rayon worker threads are used for the checks.
 /// `0` means all available cores.
-pub fn find_maximal_substrings_parallel_with_config<P>(
-    parser: &P,
+pub fn find_maximal_substrings_parallel_with_config<C>(
+    checker: &C,
     input: &str,
     config: &FinderConfig,
     threads: usize,
 ) -> Vec<Match>
 where
-    P: Parser + Sync + ?Sized,
+    C: Checker + Sync + ?Sized,
 {
     let threads = if threads == 0 {
         default_thread_count()
@@ -1188,14 +1213,14 @@ where
 
     let pool = match rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
         Ok(p) => p,
-        Err(_) => return find_maximal_substrings_parallel_fallback(parser, input, config),
+        Err(_) => return find_maximal_substrings_parallel_fallback(checker, input, config),
     };
 
-    pool.install(|| find_maximal_substrings_rayon(parser, input, config))
+    pool.install(|| find_maximal_substrings_rayon(checker, input, config))
 }
 
-fn find_maximal_substrings_parallel_fallback<P: Parser + ?Sized>(
-    parser: &P,
+fn find_maximal_substrings_parallel_fallback<C: Checker + ?Sized>(
+    checker: &C,
     input: &str,
     config: &FinderConfig,
 ) -> Vec<Match> {
@@ -1220,7 +1245,7 @@ fn find_maximal_substrings_parallel_fallback<P: Parser + ?Sized>(
             if config.ignore_whitespace_only && slice.trim().is_empty() {
                 continue;
             }
-            if parser.parse(slice) {
+            if checker.check(slice) {
                 parseable.push((s_idx, e_idx));
             }
         }
@@ -1228,9 +1253,9 @@ fn find_maximal_substrings_parallel_fallback<P: Parser + ?Sized>(
     maximal_from_parseable(input, &boundaries, parseable)
 }
 
-fn find_maximal_substrings_rayon<P>(parser: &P, input: &str, config: &FinderConfig) -> Vec<Match>
+fn find_maximal_substrings_rayon<C>(checker: &C, input: &str, config: &FinderConfig) -> Vec<Match>
 where
-    P: Parser + Sync + ?Sized,
+    C: Checker + Sync + ?Sized,
 {
     let boundaries: Vec<usize> = input
         .char_indices()
@@ -1257,7 +1282,7 @@ where
                     if config.ignore_whitespace_only && slice.trim().is_empty() {
                         return None;
                     }
-                    if parser.parse(slice) {
+                    if checker.check(slice) {
                         Some((s_idx, e_idx))
                     } else {
                         None
@@ -1313,17 +1338,17 @@ pub fn read_input(path: &Path) -> Result<String> {
     }
 }
 
-/// Parse a command string like `bash -n /dev/stdin` into a [`CommandParser`].
+/// Parse a command string like `bash -n /dev/stdin` into a [`CommandChecker`].
 ///
 /// This is a minimal shell-words splitter (handles simple quoting and backslash escapes).
-pub fn parse_command_spec(spec: &str) -> Result<CommandParser> {
+pub fn parse_command_spec(spec: &str) -> Result<CommandChecker> {
     let parts = shell_words(spec)?;
     if parts.is_empty() {
         bail!("command spec is empty");
     }
     let program = parts[0].clone();
     let args = parts[1..].to_vec();
-    Ok(CommandParser::new(program, args))
+    Ok(CommandChecker::new(program, args))
 }
 
 /// Minimal shell-like word splitter supporting single/double quotes and backslash escapes.
@@ -1408,9 +1433,9 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[derive(Clone, Copy)]
-    struct ParenParser;
-    impl Parser for ParenParser {
-        fn parse(&self, input: &str) -> bool {
+    struct ParenChecker;
+    impl Checker for ParenChecker {
+        fn check(&self, input: &str) -> bool {
             // Valid if balanced parentheses and only () chars.
             let mut depth: i32 = 0;
             if input.is_empty() {
@@ -1435,7 +1460,7 @@ mod tests {
     #[test]
     fn finds_maximal_balanced_parens() {
         let input = "foo(())bar()baz";
-        let matches = find_maximal_substrings(&ParenParser, input);
+        let matches = find_maximal_substrings(&ParenChecker, input);
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].text, "(())");
         assert_eq!(matches[0].range, 3..7);
@@ -1447,7 +1472,7 @@ mod tests {
     fn maximal_not_contained() {
         // "()" is inside "(())" at same region; only "(())" should be returned for that region.
         let input = "(())";
-        let matches = find_maximal_substrings(&ParenParser, input);
+        let matches = find_maximal_substrings(&ParenChecker, input);
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].text, "(())");
     }
@@ -1456,7 +1481,7 @@ mod tests {
     fn non_contained_smaller_can_survive() {
         // Two separate valid regions, one larger than other; both maximal relative to containment.
         let input = "(())  ()";
-        let matches = find_maximal_substrings(&ParenParser, input);
+        let matches = find_maximal_substrings(&ParenChecker, input);
         assert_eq!(
             matches.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
             vec!["(())", "()"]
@@ -1465,8 +1490,8 @@ mod tests {
 
     #[test]
     fn overlapping_maximal_matches_are_reported() {
-        // Parser accepts "ab" and "bc" but not "abc".
-        let p = FnParser::new("ab-or-bc", |s: &str| s == "ab" || s == "bc");
+        // Checker accepts "ab" and "bc" but not "abc".
+        let p = FnChecker::new("ab-or-bc", |s: &str| s == "ab" || s == "bc");
         let matches = find_maximal_substrings(&p, "abc");
         assert_eq!(
             matches
@@ -1508,8 +1533,8 @@ mod tests {
     }
 
     #[test]
-    fn fn_parser_works() {
-        let p = FnParser::new("digits", |s: &str| {
+    fn fn_checker_works() {
+        let p = FnChecker::new("digits", |s: &str| {
             !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
         });
         let ms = find_maximal_substrings(&p, "a12b345c");
@@ -1521,7 +1546,7 @@ mod tests {
 
     #[test]
     fn config_min_len_filters() {
-        let p = FnParser::new("digits", |s: &str| {
+        let p = FnChecker::new("digits", |s: &str| {
             !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
         });
         let ms = find_maximal_substrings_with_config(
@@ -1540,7 +1565,7 @@ mod tests {
 
     #[test]
     fn config_ignore_whitespace_only() {
-        let p = FnParser::new("nonempty", |s: &str| !s.is_empty());
+        let p = FnChecker::new("nonempty", |s: &str| !s.is_empty());
         let ms = find_maximal_substrings_with_config(
             &p,
             "  a  ",
@@ -1553,7 +1578,7 @@ mod tests {
         assert_eq!(ms.len(), 1);
         assert_eq!(ms[0].text, "  a  ");
 
-        let p2 = FnParser::new("spaces", |s: &str| {
+        let p2 = FnChecker::new("spaces", |s: &str| {
             !s.is_empty() && s.chars().all(|c| c == ' ')
         });
         let ms2 = find_maximal_substrings_with_config(
@@ -1570,7 +1595,7 @@ mod tests {
 
     #[test]
     fn command_parser_name_and_accessors() {
-        let p = CommandParser::new("echo", vec!["ok".into()]);
+        let p = CommandChecker::new("echo", vec!["ok".into()]);
         assert_eq!(p.program(), "echo");
         assert_eq!(p.args(), &["ok".to_string()]);
         assert_eq!(p.name(), "echo ok");
@@ -1579,7 +1604,7 @@ mod tests {
     #[test]
     fn temp_file_command_parser_with_shell() {
         // Uses sh; should be available on Linux.
-        let p = TempFileCommandParser::new(
+        let p = TempFileCommandChecker::new(
             "file-is-ok",
             "sh",
             vec![
@@ -1596,11 +1621,11 @@ mod tests {
 
     #[test]
     fn markdown_parser_behavior() {
-        let p = MarkdownParser;
+        let p = MarkdownChecker;
         assert!(p.parse("hello"));
-        assert!(p.parse("# title\n\n- item\n"));
-        assert!(!p.parse(""));
-        assert!(!p.parse("has\0nul"));
+        assert!(p.check("# title\n\n- item\n"));
+        assert!(!p.check(""));
+        assert!(!p.check("has\0nul"));
         assert_eq!(p.name(), "markdown");
     }
 }

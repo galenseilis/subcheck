@@ -74,17 +74,17 @@ cargo run -- examples/inputs/mixed_bash.txt -p bash --offsets --threads 2
 ## 3) Run library examples (Rust)
 
 ```bash
-cargo run --example custom_parser
-cargo run --example python_parser
-cargo run --example javascript_parser
-cargo run --example command_parser
+cargo run --example custom_checker
+cargo run --example python_checker
+cargo run --example javascript_checker
+cargo run --example command_checker
 cargo run --example config
 ```
 
-- `custom_parser`: uses a closure (`FnParser`) to accept digit-only substrings.
-- `python_parser`: uses `PythonChecker` (in-process RustPython) to find maximal Python code fragments with static "would-run" heuristics (no execution).
-- `javascript_parser`: uses `JavaScriptParser` (powered by Oxc) to find maximal JavaScript-parseable fragments in-process.
-- `command_parser`: uses an external command parser (`CommandParser::bash()`) to show subprocess-based parsing.
+- `custom_checker`: uses a closure (`FnChecker`) to accept digit-only substrings.
+- `python_checker`: uses `PythonChecker` (in-process RustPython) to find maximal Python code fragments with static "would-run" heuristics (no execution).
+- `javascript_checker`: uses `JavaScriptChecker` (powered by Oxc) to find maximal JavaScript-accepted fragments in-process.
+- `command_checker`: uses an external command checker (`CommandChecker::bash()`) to show subprocess-based checking.
 - `config`: shows `FinderConfig` options (`min_len`, `ignore_whitespace_only`) and the parallel API.
 
 ## Sample inputs
